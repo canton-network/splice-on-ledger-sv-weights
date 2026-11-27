@@ -2,14 +2,14 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- | Choices reject contracts supplied under the wrong name.
-module Splice.Scripts.SvRightOwners.ModelInvariants.TestContractNameValidation where
+module Splice.Scripts.SvRightsOwners.ModelInvariants.TestContractNameValidation where
 
-import Splice.Scripts.SvRightOwners.Util.Fixture
-import Splice.Scripts.SvRightOwners.Util.Governance
+import Splice.Scripts.SvRightsOwners.Util.Fixture
+import Splice.Scripts.SvRightsOwners.Util.Governance
 import Splice.Scripts.Util (runNextIssuance)
 
 test_shouldRejectMigrationWithAReusedRewardState = withLegacyWeights $ \net -> do
-  instruction <- migrationRequestedFor net =<< svRightOwnerInfosFromOperators net.app
+  instruction <- migrationRequestedFor net =<< svRightsOwnerInfosFromOperators net.app
   rewardStates <- rewardStatesForSvOperators net
 
   swapRewardStateNames net rewardStates >>= migrate net instruction >>= shouldBeRejected contractNameMismatch

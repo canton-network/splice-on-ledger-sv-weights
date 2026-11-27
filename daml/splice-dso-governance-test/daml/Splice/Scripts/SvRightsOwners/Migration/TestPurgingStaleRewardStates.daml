@@ -1,7 +1,7 @@
 -- Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
-module Splice.Scripts.SvRightOwners.Migration.TestPurgingStaleRewardStates where
+module Splice.Scripts.SvRightsOwners.Migration.TestPurgingStaleRewardStates where
 
 import qualified DA.TextMap as TextMap
 
@@ -10,13 +10,13 @@ import Daml.Script
 import Splice.DsoRules
 
 import qualified Splice.Scripts.DsoTestUtils as DsoTestUtils
-import Splice.Scripts.SvRightOwners.Util.Fixture
-import Splice.Scripts.SvRightOwners.Util.Governance
+import Splice.Scripts.SvRightsOwners.Util.Fixture
+import Splice.Scripts.SvRightsOwners.Util.Governance
 
 test_shouldPurgeTheStaleRewardStateOfAnOffboardedSvOnlyAfterMigration = withLegacyWeights $ \net -> do
   offboardSvNodeOperator net net.sv4
   staleRewardState <- DsoTestUtils.getSvRewardStateCid net.app "sv4"
-  purge net "sv4" staleRewardState >>= shouldBeRejected "svRightOwners are tracked on-ledger"
+  purge net "sv4" staleRewardState >>= shouldBeRejected "svRightsOwners are tracked on-ledger"
 
   migrateDefault net
 

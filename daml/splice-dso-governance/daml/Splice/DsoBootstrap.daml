@@ -10,7 +10,7 @@ import qualified DA.TextMap as TextMap
 import DA.Time
 import DA.Optional (fromOptional, isSome)
 
-import Splice.Amulet.SvRightOwner
+import Splice.Amulet.SvRightsOwner
 import Splice.AmuletConfig
 import Splice.AmuletRules
 import Splice.ExternalPartyAmuletRules
@@ -40,7 +40,7 @@ template DsoBootstrap with
     initialTrafficState: Map.Map Text TrafficState
     isDevNet : Bool
     initialRound : Optional Int
-    sv1RightOwnerName : Optional Text
+    sv1RightsOwnerName : Optional Text
   where
     signatory dso
     observer sv1Party
@@ -69,7 +69,7 @@ template DsoBootstrap with
         let sv1SvInfo = SvInfo with
               name = sv1Name
               joinedAsOfRound = fromOptional (Round 0) result.initialRound
-              svRewardWeight = if isSome sv1RightOwnerName then 0 else sv1RewardWeight
+              svRewardWeight = if isSome sv1RightsOwnerName then 0 else sv1RewardWeight
               participantId = sv1ParticipantId
         let dsoRules = DsoRules with
               dso
@@ -80,11 +80,11 @@ template DsoBootstrap with
               config
               initialTrafficState
               isDevNet
-              svRightOwners = Set.singleton <$> sv1RightOwnerName
+              svRightsOwners = Set.singleton <$> sv1RightsOwnerName
         create dsoRules
         -- create initial per-sv and per-operator contracts for sv1
-        case sv1RightOwnerName of
-          Some rightOwnerName -> do
+        case sv1RightsOwnerName of
+          Some rightsOwnerName -> do
             let svNodeAssignmentId = "assignment-1"
                 assignment = SvNodeAssignment with
                     svNodeName = sv1Name
@@ -92,11 +92,11 @@ template DsoBootstrap with
                     escrowBeneficiaries = []
                     beneficiaries = []
                     defaultBeneficiary = sv1Party
-                info = SvRightOwnerInfo with
-                    rightOwnerParty = sv1Party
+                info = SvRightsOwnerInfo with
+                    rightsOwnerParty = sv1Party
                     svNodeAssignments = TextMap.fromList [(svNodeAssignmentId, assignment)]
-            create SvRightOwner with dso; name = rightOwnerName; info
-            void $ createSvRightsOwnerRewardStates dso rightOwnerName [svNodeAssignmentId] sv1SvInfo.joinedAsOfRound
+            create SvRightsOwner with dso; name = rightsOwnerName; info
+            void $ createSvRightsOwnerRewardStates dso rightsOwnerName [svNodeAssignmentId] sv1SvInfo.joinedAsOfRound
           None ->
             void $ createSvRewardState dso sv1Name sv1SvInfo.joinedAsOfRound
         createPerSvPartyContracts dso sv1Party sv1Name sv1SynchronizerNodes (Some amuletPrice) (getVoteCooldownTime config)

@@ -8,7 +8,7 @@
 # ///
 
 """Convert approved-sv-id-values.yaml with `svRightsOwnerName` (configs#413) into the argument of
-`DsoRules_MigrateToOnLedgerSvRightOwners`, and check that every SV node mints the same coupons as today.
+`DsoRules_MigrateToOnLedgerSvRightsOwners`, and check that every SV node mints the same coupons as today.
 
 Usage: ./convert.py approved-sv-id-values.DevNet.yaml > sv-right-owners.DevNet.json
 """
@@ -64,7 +64,7 @@ def convert(owner):
                 'beneficiaries': [{'beneficiary': p, 'rewardRatio': str(ratio(w, active_weight))} for p, w in weights.items()],
                 'defaultBeneficiary': default}
 
-    return {'rightOwnerParty': owner_party,
+    return {'rightsOwnerParty': owner_party,
             # Ids are numbered per owner, so they don't name an SV node the assignment can later leave.
             'svNodeAssignments': {f'assignment-{i}': assignment(sv) for i, sv in enumerate(nodes, 1)}}
 
@@ -74,7 +74,7 @@ result = {o: convert(o) for o in owners}
 # --- Checks.
 
 def check_valid(name, info):
-    """`svRightOwnerInfoChecks`."""
+    """`svRightsOwnerInfoChecks`."""
     assignments = list(info['svNodeAssignments'].values())
     nodes = [a['svNodeName'] for a in assignments]
     assert nodes and len(nodes) == len(set(nodes)), name

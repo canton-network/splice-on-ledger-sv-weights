@@ -6,7 +6,7 @@ module Splice.DSO.SvState where
 
 import Splice.Types
 
-import Splice.Amulet.SvRightOwner
+import Splice.Amulet.SvRightsOwner
 import Splice.DSO.DecentralizedSynchronizer
 import Splice.Util
 
@@ -137,8 +137,8 @@ template SvStatusReport with
 -- instances
 ------------
 
-instance HasCheckedFetch SvRightOwner ForSv where
-  contractGroupId SvRightOwner{..} = ForSv with dso; svName = name
+instance HasCheckedFetch SvRightsOwner ForSv where
+  contractGroupId SvRightsOwner{..} = ForSv with dso; svName = name
 
 instance HasCheckedFetch SvRewardState ForSv where
   contractGroupId SvRewardState {..} = ForSv with dso; svName

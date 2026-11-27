@@ -1,7 +1,7 @@
 -- Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
-module Splice.Scripts.SvRightOwners.RewardMinting.TestClaimingCoupons where
+module Splice.Scripts.SvRightsOwners.RewardMinting.TestClaimingCoupons where
 
 import DA.Action (replicateA_)
 import DA.Assert ((===))
@@ -12,12 +12,12 @@ import Daml.Script
 import Splice.Amulet (UnclaimedReward(..))
 
 import qualified Splice.Scripts.DsoTestUtils as DsoTestUtils
-import Splice.Scripts.SvRightOwners.Util.Fixture
-import Splice.Scripts.SvRightOwners.Util.Governance
-import Splice.Scripts.SvRightOwners.Util.Rewards
+import Splice.Scripts.SvRightsOwners.Util.Fixture
+import Splice.Scripts.SvRightsOwners.Util.Governance
+import Splice.Scripts.SvRightsOwners.Util.Rewards
 import Splice.Scripts.Util (getOpenRoundsSorted)
 
-test_shouldIssueTheExpectedAmuletToTheOwnerAndItsBeneficiariesAndExpireWhatNobodyClaims = withTwoSvRightOwners $ \net newcomer -> do
+test_shouldIssueTheExpectedAmuletToTheOwnerAndItsBeneficiariesAndExpireWhatNobodyClaims = withTwoSvRightsOwners $ \net newcomer -> do
   shared <- allocateParty "shared-beneficiary"
   idle <- allocateParty "idle-beneficiary"
   newcomer.rewardWeight === 30000

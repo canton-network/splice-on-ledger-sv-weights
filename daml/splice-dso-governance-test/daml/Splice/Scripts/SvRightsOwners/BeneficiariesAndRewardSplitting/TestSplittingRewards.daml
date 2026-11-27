@@ -1,22 +1,22 @@
 -- Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
-module Splice.Scripts.SvRightOwners.BeneficiariesAndRewardSplitting.TestSplittingRewards where
+module Splice.Scripts.SvRightsOwners.BeneficiariesAndRewardSplitting.TestSplittingRewards where
 
 import DA.Assert ((===))
 import DA.List (last, sort)
 
 import Daml.Script
 
-import Splice.Amulet.SvRightOwner (EscrowBeneficiary(..))
+import Splice.Amulet.SvRightsOwner (EscrowBeneficiary(..))
 import Splice.DSO.SvState (RewardState(..))
 
-import Splice.Scripts.SvRightOwners.Util.Fixture
-import Splice.Scripts.SvRightOwners.Util.Governance
-import Splice.Scripts.SvRightOwners.Util.Rewards
+import Splice.Scripts.SvRightsOwners.Util.Fixture
+import Splice.Scripts.SvRightsOwners.Util.Governance
+import Splice.Scripts.SvRightsOwners.Util.Rewards
 import Splice.Scripts.Util (getOpenRoundsSorted, runNextIssuance)
 
-test_shouldSplitTheWeightExactlyAndMintTheRemainderToTheOwnerInTheSameRound = withTwoSvRightOwners $ \net newcomer -> do
+test_shouldSplitTheWeightExactlyAndMintTheRemainderToTheOwnerInTheSameRound = withTwoSvRightsOwners $ \net newcomer -> do
   [first, second, third] <- forA ["first", "second", "third"] $ \name -> allocateParty (name <> "-beneficiary")
   newcomer.rewardWeight === 30000
 
@@ -45,18 +45,18 @@ test_shouldSplitTheWeightExactlyAndMintTheRemainderToTheOwnerInTheSameRound = wi
       mint net owner.hostedBy.party openRoundCid [owner.name] >>= shouldSucceed
       pure openRound.round
 
-test_shouldMintTheEscrowedWeightsSetByAVoteToTheEscrowBeneficiaries = withTwoSvRightOwners $ \net newcomer -> do
+test_shouldMintTheEscrowedWeightsSetByAVoteToTheEscrowBeneficiaries = withTwoSvRightsOwners $ \net newcomer -> do
   [escrow, otherEscrow, beneficiary] <- forA ["escrow", "other-escrow", "beneficiary"] allocateParty
   newcomer.rewardWeight === 30000
-  let base = svRightOwnerInfo (newcomer with beneficiaries = sharingWith [(beneficiary, 0.5)]; defaultBeneficiary = beneficiary)
+  let base = svRightsOwnerInfo (newcomer with beneficiaries = sharingWith [(beneficiary, 0.5)]; defaultBeneficiary = beneficiary)
       escrowing escrowBeneficiaries = base with svNodeAssignments = fmap (\assignment -> assignment with escrowBeneficiaries) base.svNodeAssignments
       escrowed = escrowing [EscrowBeneficiary escrow 10000, EscrowBeneficiary escrow 5000, EscrowBeneficiary otherEscrow 3000, EscrowBeneficiary beneficiary 2000]
-  setBeneficiariesWith net newcomer.party newcomer.name (svRightOwnerInfo newcomer) base >>= shouldSucceed
+  setBeneficiariesWith net newcomer.party newcomer.name (svRightsOwnerInfo newcomer) base >>= shouldSucceed
 
   updateAs net net.app.dso newcomer.name base (escrowing [EscrowBeneficiary escrow 0]) >>= shouldBeRejected "Escrowed reward weights are positive"
   updateAs net net.app.dso newcomer.name base (escrowing [EscrowBeneficiary escrow 30000, EscrowBeneficiary escrow 1]) >>= shouldBeRejected "Escrowed reward weights add up to at most the reward weight"
   updateAs net net.app.dso newcomer.name base (escrowing [EscrowBeneficiary escrow 1 | _ <- [1 .. 21 : Int]]) >>= shouldBeRejected "There are at most 20 escrow beneficiaries"
-  setBeneficiariesWith net newcomer.party newcomer.name base escrowed >>= shouldBeRejected "Only beneficiaries are changed through DsoRules_UpdateSvRightOwnerBeneficiaries"
+  setBeneficiariesWith net newcomer.party newcomer.name base escrowed >>= shouldBeRejected "Only beneficiaries are changed through DsoRules_UpdateSvRightsOwnerBeneficiaries"
   voteToUpdate net newcomer.name base escrowed >>= executeUpdate net net.sv1.party >>= shouldSucceed
   runNextIssuance net.app
   (openRoundCid, openRound) <- last <$> getOpenRoundsSorted net.app

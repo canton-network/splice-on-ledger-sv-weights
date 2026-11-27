@@ -1,12 +1,12 @@
 -- Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
-module Splice.Scripts.SvRightOwners.Migration.TestPostMigrationOnboarding where
+module Splice.Scripts.SvRightsOwners.Migration.TestPostMigrationOnboarding where
 
 import Daml.Script (allocateParty)
 
-import Splice.Scripts.SvRightOwners.Util.Fixture
-import Splice.Scripts.SvRightOwners.Util.Governance
+import Splice.Scripts.SvRightsOwners.Util.Fixture
+import Splice.Scripts.SvRightsOwners.Util.Governance
 
 test_shouldOnboardAZeroWeightSvNodeOperatorAfterMigration = withLegacyWeights $ \net -> do
   migrateDefault net
@@ -24,6 +24,6 @@ test_shouldRejectAWeightedSvOnboardingAtCompletionAfterMigration = withLegacyWei
   candidate <- allocateParty "weighted-new-sv"
   confirmation <- confirmOnboarding net candidate "weighted-new-sv" 1
 
-  completeOnboarding net candidate confirmation >>= shouldBeRejected "SV reward weight is zero when SV right owners are on-ledger"
+  completeOnboarding net candidate confirmation >>= shouldBeRejected "SV reward weight is zero when SV rights owners are on-ledger"
   expectActive net confirmation
   svNodeOperators net `shouldReturn` [net.sv1, net.sv2, net.sv3, net.sv4]
