@@ -9,6 +9,7 @@ import DA.Action (void, unless)
 import DA.Assert
 import DA.Either (partitionEithers)
 import DA.Foldable (forA_, all, sum)
+import qualified DA.Foldable as Foldable
 import DA.List as List hiding (all)
 import DA.Optional (isNone, fromSome, fromOptional, isSome)
 import DA.Map (Map)
@@ -19,6 +20,7 @@ import DA.Set (Set)
 import qualified DA.Set as Set
 import qualified DA.Text as T
 import DA.Time
+import qualified DA.Traversable as Traversable
 
 import Splice.Amulet
 import Splice.Amulet.RewardAccountingV2 qualified as RewardAccountingV2
@@ -2170,13 +2172,12 @@ template DsoRules with
         svRightOwners <- forA (TextMap.toList instruction.svRightOwners) $ \(svRightsOwnerName, info) -> do
           svRightOwner <- create SvRightOwner with dso; name = svRightsOwnerName; info
           -- Carry over the reward state of the SV node operator to preserve the round it last minted for.
-          svRewardStates <- forA (TextMap.toList info.svNodeAssignments) $ \(svNodeAssignmentId, assignment) -> do
+          svRewardStates <- Traversable.forA info.svNodeAssignments $ \assignment -> do
             state <- case lookup assignment.svNodeName svOperatorRewardStates of
               None -> fail ("Reward state of SV node operator " <> show assignment.svNodeName <> " is not provided")
               Some state -> pure state
-            svRewardState <- create SvRightsOwnerRewardState with dso; svRightsOwnerName; svNodeAssignmentId; state
-            pure (svNodeAssignmentId, svRewardState)
-          pure (svRightsOwnerName, (svRightOwner, TextMap.fromList svRewardStates))
+            create SvRightsOwnerRewardState with dso; svRightsOwnerName; svNodeAssignmentId = assignment.id; state
+          pure (svRightsOwnerName, (svRightOwner, svRewardStates))
         newDsoRules <- create this with
           svs = fmap (\info -> info with svRewardWeight = 0) svs
           svRightOwners = Some $ Set.fromList $ map fst svRightOwners
@@ -2229,7 +2230,8 @@ template DsoRules with
         assertWithinDeadline "addSvRightOwnerInstruction.expiresAt" instruction.expiresAt
         validatedRounds <- validateOpenMiningRoundTriple dso openMiningRoundTriple
         svRightOwner <- create SvRightOwner with dso; name = instruction.name; info = instruction.info
-        svRewardStates <- createSvRightsOwnerRewardStates dso instruction.name (map fst $ TextMap.toList instruction.info.svNodeAssignments) (Round $ validatedRounds.latestUsableRound.round.number + 1)
+        let assignmentIds = map (.id) (Foldable.toList instruction.info.svNodeAssignments)
+        svRewardStates <- createSvRightsOwnerRewardStates dso instruction.name assignmentIds (Round $ validatedRounds.latestUsableRound.round.number + 1)
         newDsoRules <- create this with
           svRightOwners = Set.insert instruction.name <$> svRightOwners
         return DsoRules_ExecuteAddSvRightOwnerInstructionResult with ..
@@ -2277,7 +2279,7 @@ template DsoRules with
         -- We archive the reward states together with the SV rights owner to avoid having to track
         -- removed SV right owners just to prevent them from minting the same round twice.
         -- A right owner re-added under the same name starts after the latest usable round, so it cannot mint a round twice.
-        archiveSvRightsOwnerRewardStates dso instruction.name (map fst $ TextMap.toList svRightOwner.info.svNodeAssignments)
+        archiveSvRightsOwnerRewardStates dso instruction.name (map (.id) (Foldable.toList svRightOwner.info.svNodeAssignments))
         newDsoRules <- create this with
           svRightOwners = Set.delete instruction.name <$> svRightOwners
         return DsoRules_ExecuteRemoveSvRightOwnerInstructionResult with ..
@@ -2341,9 +2343,9 @@ template DsoRules with
         requireRewardNodeOperatorExists this info
         requireValidSvRightOwnerInfo instruction.name info
         svRightOwner <- create currentSvRightsOwner with info
-        let removedAssignments = TextMap.filterWithKey (\svNodeAssignmentId _ -> not $ TextMap.member svNodeAssignmentId info.svNodeAssignments) currentSvRightsOwner.info.svNodeAssignments
-            addedSvNodeAssignmentIds = filter (\svNodeAssignmentId -> not $ TextMap.member svNodeAssignmentId currentSvRightsOwner.info.svNodeAssignments) (map fst $ TextMap.toList info.svNodeAssignments)
-        archiveSvRightsOwnerRewardStates dso instruction.name (map fst $ TextMap.toList removedAssignments)
+        let removedAssignmentIds = [assignment.id | assignment <- Foldable.toList currentSvRightsOwner.info.svNodeAssignments, not (TextMap.member assignment.id info.svNodeAssignments)]
+            addedSvNodeAssignmentIds = [assignment.id | assignment <- Foldable.toList info.svNodeAssignments, not (TextMap.member assignment.id currentSvRightsOwner.info.svNodeAssignments)]
+        archiveSvRightsOwnerRewardStates dso instruction.name removedAssignmentIds
         validatedRounds <- validateOpenMiningRoundTriple dso openMiningRoundTriple
         svRightsOwnerRewardStates <- createSvRightsOwnerRewardStates dso instruction.name addedSvNodeAssignmentIds (Round $ validatedRounds.latestUsableRound.round.number + 1)
         return DsoRules_ExecuteUpdateSvRightOwnerInfoInstructionResult with svRightOwner; svRewardStates = svRightsOwnerRewardStates
@@ -2465,13 +2467,13 @@ requireMigratableToOnLedgerSvRightOwners this svRightOwners = do
   requireNoOnLedgerSvRightOwners this
   require "There is at least one SV right owner" (not $ TextMap.null svRightOwners)
   forA_ (TextMap.toList svRightOwners) $ uncurry requireValidSvRightOwnerInfo
+  let assignments = concatMap (Foldable.toList . (.svNodeAssignments)) (Foldable.toList svRightOwners)
   require "The total SV reward weight is preserved" $
-    sum (fmap (.svRewardWeight) this.svs) == sum (fmap (sum . fmap (.rewardWeight) . (.svNodeAssignments)) svRightOwners)
+    sum (fmap (.svRewardWeight) this.svs) == sum (map (.rewardWeight) assignments)
   forA_ svRightOwners $ requireRewardNodeOperatorExists this
-  let assignments = [assignment | info <- TextMap.toList svRightOwners, assignment <- TextMap.toList (snd info).svNodeAssignments]
   forA_ this.svs $ \svInfo ->
     require ("The SV reward weight of SV node " <> show svInfo.name <> " is preserved") $
-      svInfo.svRewardWeight == sum [assignment.rewardWeight | (_, assignment) <- assignments, assignment.svNodeName == svInfo.name]
+      svInfo.svRewardWeight == sum [assignment.rewardWeight | assignment <- assignments, assignment.svNodeName == svInfo.name]
 
 template MigrateToOnLedgerSvRightOwnersInstruction with
     dso : Party

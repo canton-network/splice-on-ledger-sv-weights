@@ -7,6 +7,7 @@ module Splice.Scripts.DsoTestUtils where
 import DA.Action (unless, when, void, foldlA)
 import DA.Assert
 import DA.Foldable (forA_)
+import qualified DA.Foldable as Foldable
 import DA.List
 import qualified DA.Map as Map
 import DA.Optional (fromOptional)
@@ -511,7 +512,7 @@ checkSvRightsOwnerRewardStates app dsoRules = do
   rewardStates <- query @SvRightsOwnerRewardState app.dso
   sort [owner.name | (_, owner) <- owners] === Set.toList (getSvRightOwners dsoRules)
   sort [(state.svRightsOwnerName, state.svNodeAssignmentId) | (_, state) <- rewardStates] ===
-    sort [(owner.name, svNodeAssignmentId) | (_, owner) <- owners, (svNodeAssignmentId, _) <- TextMap.toList owner.info.svNodeAssignments]
+    sort [(owner.name, assignment.id) | (_, owner) <- owners, assignment <- Foldable.toList owner.info.svNodeAssignments]
   let svNodeNames = map (.name) (Map.values dsoRules.svs) <> map (.name) (Map.values dsoRules.offboardedSvs)
   forA_ owners $ \(_, owner) -> forA_ owner.info.svNodeAssignments $ \assignment ->
     require ("SV node " <> show assignment.svNodeName <> " of SV rights owner " <> show owner.name <> " is a current or offboarded SV node operator") $
