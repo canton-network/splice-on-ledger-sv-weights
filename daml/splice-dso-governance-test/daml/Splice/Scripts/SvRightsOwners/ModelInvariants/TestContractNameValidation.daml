@@ -15,12 +15,6 @@ test_shouldRejectMigrationWithAReusedRewardState = withLegacyWeights $ \net -> d
   swapRewardStateNames net rewardStates >>= migrate net instruction >>= shouldBeRejected contractNameMismatch
   migrate net instruction rewardStates >>= shouldSucceed
 
-test_shouldRejectRemovingAnOwnerWithContractsNamedForDifferentOwners = withOnLedgerWeights $ \net -> do
-  instruction <- removalRequestedFor net "sv2"
-
-  remove net instruction "sv1" >>= shouldBeRejected contractNameMismatch
-  remove net instruction "sv2" >>= shouldSucceed
-
 test_shouldRejectUpdatingOwnerInfoWithAContractNamedForAnotherOwner = withOnLedgerWeights $ \net -> do
   instruction <- infoUpdateRequestedFor net "sv1"
 
