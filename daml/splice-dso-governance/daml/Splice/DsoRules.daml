@@ -2263,7 +2263,6 @@ template DsoRules with
     choice DsoRules_ExecuteRemoveSvRightsOwnerInstruction : DsoRules_ExecuteRemoveSvRightsOwnerInstructionResult
       with
         instructionCid : ContractId RemoveSvRightsOwnerInstruction
-        svRightsOwnerCid : ContractId SvRightsOwner
         svOperator : Party
       controller svOperator
       do
@@ -2272,8 +2271,9 @@ template DsoRules with
         instruction <- fetchAndArchive (ForDso with dso) instructionCid
         requireRemovableSvRightsOwner this instruction.name
         assertWithinDeadline "removeSvRightsOwnerInstruction.expiresAt" instruction.expiresAt
-        let forSv = ForSv with dso; svName = instruction.name
-        svRightsOwner <- fetchAndArchive forSv svRightsOwnerCid
+        (svRightsOwnerCid, svRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name = instruction.name)
+        -- Fetched via `fetchByKey` above
+        potentiallyUnsafeArchive svRightsOwnerCid
         -- We archive the reward states together with the SV rights owner to avoid having to track
         -- removed SV rights owners just to prevent them from minting the same round twice.
         -- An SV rights owner re-added under the same name starts after the latest usable round, so it cannot mint a round twice.
@@ -2324,7 +2324,6 @@ template DsoRules with
     nonconsuming choice DsoRules_ExecuteUpdateSvRightsOwnerInfoInstruction : DsoRules_ExecuteUpdateSvRightsOwnerInfoInstructionResult
       with
         instructionCid : ContractId UpdateSvRightsOwnerInfoInstruction
-        svRightsOwnerCid : ContractId SvRightsOwner
         openMiningRoundTriple : OpenMiningRoundTriple
           -- ^ Determines the latest usable round; added SV node assignments start collecting rewards in the round after it.
         svOperator : Party
@@ -2335,7 +2334,9 @@ template DsoRules with
         instruction <- fetchAndArchive (ForDso with dso) instructionCid
         requireSvRightsOwnerExists this instruction.name
         assertWithinDeadline "updateSvRightsOwnerInfoInstruction.expiresAt" instruction.expiresAt
-        currentSvRightsOwner <- fetchAndArchive (ForSv with dso; svName = instruction.name) svRightsOwnerCid
+        (svRightsOwnerCid, currentSvRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name = instruction.name)
+        -- Fetched via `fetchByKey` above
+        potentiallyUnsafeArchive svRightsOwnerCid
         let info = patch instruction.newInfo instruction.baseInfo currentSvRightsOwner.info
         requireSameBeneficiaries currentSvRightsOwner.info info
         requireRewardNodeOperatorExists this info

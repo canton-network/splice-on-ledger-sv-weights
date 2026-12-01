@@ -71,10 +71,9 @@ test_shouldLetOnlyOneOfTwoRemovalInstructionsForTheSameSvRightsOwnerExecute = wi
   secondInstruction <- voteToRemove net newcomer.name
   expectActive net firstInstruction
   expectActive net secondInstruction
-  removedCid <- svRightsOwnerCidFor net newcomer.name
 
   executeRemoval net net.sv1.party firstInstruction >>= shouldSucceed
-  executeRemovalWith net net.sv1.party secondInstruction removedCid >>= shouldBeRejected "SV rights owner \"newcomer\" exists"
+  executeRemoval net net.sv1.party secondInstruction >>= shouldBeRejected "SV rights owner \"newcomer\" exists"
 
   expectActive net secondInstruction
 
@@ -87,12 +86,10 @@ test_shouldLetOnlyOneOfTwoRemovalInstructionsForTheSameSvRightsOwnerExecute = wi
 test_shouldLetAnySvOperatorExecuteTheRemovalWithTheCurrentContracts = withTwoSvRightsOwners $ \net newcomer -> do
   newcomer.hostedBy === net.sv2
   instruction <- voteToRemove net newcomer.name
-  genesisCid <- svRightsOwnerCidFor net net.genesisOwner.name
 
   setBeneficiaries net newcomer newcomer.beneficiaries
   newcomerCid <- svRightsOwnerCidFor net newcomer.name
   newcomerState <- svRewardStateCidFor net newcomer.name
-  executeRemovalWith net net.sv1.party instruction genesisCid >>= shouldBeRejected contractNameMismatch
 
   executeRemoval net net.sv3.party instruction >>= shouldSucceed
 
