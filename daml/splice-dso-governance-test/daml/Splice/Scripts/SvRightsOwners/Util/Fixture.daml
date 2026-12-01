@@ -1,7 +1,7 @@
 -- Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
-module Splice.Scripts.SvRightOwners.Util.Fixture where
+module Splice.Scripts.SvRightsOwners.Util.Fixture where
 
 import DA.Action (unless)
 import DA.Assert ((===))
@@ -16,7 +16,7 @@ import qualified DA.TextMap as TextMap
 
 import Daml.Script
 
-import qualified Splice.Amulet.SvRightOwner as Amulet
+import qualified Splice.Amulet.SvRightsOwner as Amulet
 import Splice.AmuletRules (AmuletRules)
 import Splice.DSO.SvState (RewardState, SvRewardState, SvRightsOwnerRewardState)
 import Splice.DsoRules (DsoRules, DsoRules_AddSv(..))
@@ -30,7 +30,7 @@ data Operator = Operator with
     party : Party
   deriving (Eq, Ord, Show)
 
-data SvRightOwner = SvRightOwner with
+data SvRightsOwner = SvRightsOwner with
     name : Text
     party : Party
     hostedBy : Operator
@@ -45,7 +45,7 @@ data Network = Network with
     sv2 : Operator
     sv3 : Operator
     sv4 : Operator
-    genesisOwner : SvRightOwner
+    genesisOwner : SvRightsOwner
 
 data Attempt = Attempt with
     network : Network
@@ -94,7 +94,7 @@ disclosureOf net cid = do
 servedByScan : Network -> Text -> Script [Disclosure]
 servedByScan net name = do
   dsoRulesDisclosure <- dsoRules net >>= disclosureOf net
-  ownerDisclosure <- svRightOwnerCidFor net name >>= disclosureOf net
+  ownerDisclosure <- svRightsOwnerCidFor net name >>= disclosureOf net
   pure [dsoRulesDisclosure, ownerDisclosure]
 
 refusedFor : Network -> Party -> Text -> Commands a -> Script ()
@@ -121,7 +121,7 @@ notFoundWith options cid command = do
     Right _ -> fail $ "expected the ledger not to find " <> show cid
 
 withOnLedgerWeights : (Network -> Script ()) -> Script ()
-withOnLedgerWeights = runOn DsoTestUtils.initMainNetWithSvRightOwners
+withOnLedgerWeights = runOn DsoTestUtils.initMainNetWithSvRightsOwners
 
 withLegacyWeights : (Network -> Script ()) -> Script ()
 withLegacyWeights = runOn DsoTestUtils.initMainNet
@@ -136,9 +136,9 @@ runOn initNetwork test = do
     sv2 = Operator with name = "sv2"; party = sv2Party
     sv3 = Operator with name = "sv3"; party = sv3Party
     sv4 = Operator with name = "sv4"; party = sv4Party
-    -- On an on-ledger network the sv1 operator acts as its own right owner. Under legacy weights
+    -- On an on-ledger network the sv1 operator acts as its own SV rights owner. Under legacy weights
     -- there is no such contract and sv1 holds the weight itself.
-    genesisOwner = SvRightOwner with
+    genesisOwner = SvRightsOwner with
       name = "sv1"
       party = sv1Party
       hostedBy = sv1
@@ -153,10 +153,10 @@ tier1RewardWeight = 10 * DsoTestUtils.bpsMultiplier
 tier2RewardWeight : Int
 tier2RewardWeight = 3 * DsoTestUtils.bpsMultiplier
 
-newSvRightOwner : Text -> Operator -> Script SvRightOwner
-newSvRightOwner name hostedBy = do
+newSvRightsOwner : Text -> Operator -> Script SvRightsOwner
+newSvRightsOwner name hostedBy = do
   party <- allocateParty (name <> "-party")
-  pure SvRightOwner with
+  pure SvRightsOwner with
     name; party; hostedBy; rewardWeight = tier2RewardWeight; beneficiaries = []; defaultBeneficiary = party
 
 newSvNodeOperator : Text -> Script Operator
@@ -176,9 +176,9 @@ onboard net operator = attempt net net.app.dso $ \dsoRulesCid ->
 sharingWith : [(Party, Decimal)] -> [Amulet.BeneficiaryInfo]
 sharingWith shares = [Amulet.BeneficiaryInfo with beneficiary; rewardRatio | (beneficiary, rewardRatio) <- shares]
 
-svRightOwnerInfo : SvRightOwner -> Amulet.SvRightOwnerInfo
-svRightOwnerInfo owner = Amulet.SvRightOwnerInfo with
-  rightOwnerParty = owner.party
+svRightsOwnerInfo : SvRightsOwner -> Amulet.SvRightsOwnerInfo
+svRightsOwnerInfo owner = Amulet.SvRightsOwnerInfo with
+  rightsOwnerParty = owner.party
   svNodeAssignments = TextMap.fromList [(onlySvNodeAssignmentId, Amulet.SvNodeAssignment with
     svNodeName = owner.hostedBy.name
     rewardWeight = owner.rewardWeight
@@ -186,32 +186,32 @@ svRightOwnerInfo owner = Amulet.SvRightOwnerInfo with
     beneficiaries = owner.beneficiaries
     defaultBeneficiary = owner.defaultBeneficiary)]
 
-svRightOwnerInfoFor : Party -> Int -> Text -> Amulet.SvRightOwnerInfo
-svRightOwnerInfoFor rightOwner weight operatorName = Amulet.SvRightOwnerInfo with
-  rightOwnerParty = rightOwner
+svRightsOwnerInfoFor : Party -> Int -> Text -> Amulet.SvRightsOwnerInfo
+svRightsOwnerInfoFor rightsOwner weight operatorName = Amulet.SvRightsOwnerInfo with
+  rightsOwnerParty = rightsOwner
   svNodeAssignments = TextMap.fromList [(onlySvNodeAssignmentId, Amulet.SvNodeAssignment with
     svNodeName = operatorName
     rewardWeight = weight
     escrowBeneficiaries = []
     beneficiaries = []
-    defaultBeneficiary = rightOwner)]
+    defaultBeneficiary = rightsOwner)]
 
 onlySvNodeAssignmentId : Text
 onlySvNodeAssignmentId = "assignment-1"
 
-onlySvNodeAssignment : Amulet.SvRightOwnerInfo -> Amulet.SvNodeAssignment
+onlySvNodeAssignment : Amulet.SvRightsOwnerInfo -> Amulet.SvNodeAssignment
 onlySvNodeAssignment info = case TextMap.toList info.svNodeAssignments of
   [(_, assignment)] -> assignment
   _ -> error "expected exactly one SV node assignment"
 
-withRewardWeight : Int -> Amulet.SvRightOwnerInfo -> Amulet.SvRightOwnerInfo
+withRewardWeight : Int -> Amulet.SvRightsOwnerInfo -> Amulet.SvRightsOwnerInfo
 withRewardWeight rewardWeight info = info with svNodeAssignments = fmap (\assignment -> assignment with rewardWeight) info.svNodeAssignments
 
-svRightOwnerInfosFromOperators : AmuletScripts.AmuletApp -> Script (TextMap.TextMap Amulet.SvRightOwnerInfo)
-svRightOwnerInfosFromOperators app = do
+svRightsOwnerInfosFromOperators : AmuletScripts.AmuletApp -> Script (TextMap.TextMap Amulet.SvRightsOwnerInfo)
+svRightsOwnerInfosFromOperators app = do
   [(_, dsoRules)] <- query @DsoRules app.dso
   pure $ TextMap.fromList
-    [ (info.name, svRightOwnerInfoFor party info.svRewardWeight info.name)
+    [ (info.name, svRightsOwnerInfoFor party info.svRewardWeight info.name)
     | (party, info) <- Map.toList dsoRules.svs
     ]
 
@@ -238,8 +238,8 @@ amuletRules net = do
   [(amuletRulesCid, _)] <- query @AmuletRules net.app.dso
   pure amuletRulesCid
 
-svRightOwnerCidFor : Network -> Text -> Script (ContractId Amulet.SvRightOwner)
-svRightOwnerCidFor net name = DsoTestUtils.getSvRightOwnerCid net.app name
+svRightsOwnerCidFor : Network -> Text -> Script (ContractId Amulet.SvRightsOwner)
+svRightsOwnerCidFor net name = DsoTestUtils.getSvRightsOwnerCid net.app name
 
 svRewardStateCidFor : Network -> Text -> Script (ContractId SvRightsOwnerRewardState)
 svRewardStateCidFor net name = do
@@ -267,35 +267,35 @@ svNodeOperatorWeights net = do
   (_, dsoRules) <- currentDsoRules net
   pure [svInfo.svRewardWeight | svInfo <- Map.values dsoRules.svs]
 
-svRightOwners : Network -> Script [SvRightOwner]
-svRightOwners net = do
+svRightsOwners : Network -> Script [SvRightsOwner]
+svRightsOwners net = do
   operators <- svNodeOperators net
-  contracts <- query @Amulet.SvRightOwner net.app.dso
+  contracts <- query @Amulet.SvRightsOwner net.app.dso
   forA (sortOn (\(_, contract) -> contract.name) contracts) $ \(_, contract) -> do
     let assignment = onlySvNodeAssignment contract.info
         hostName = assignment.svNodeName
     hostedBy <- case [operator | operator <- operators, operator.name == hostName] of
       [operator] -> pure operator
       _ -> fail $ "no SV node operator is named " <> hostName
-    pure SvRightOwner with
+    pure SvRightsOwner with
       name = contract.name
-      party = contract.info.rightOwnerParty
+      party = contract.info.rightsOwnerParty
       hostedBy
       rewardWeight = assignment.rewardWeight
       beneficiaries = assignment.beneficiaries
       defaultBeneficiary = assignment.defaultBeneficiary
 
-totalSvRightOwnerWeight : Network -> Script Int
-totalSvRightOwnerWeight net = sum . map (.rewardWeight) <$> svRightOwners net
+totalSvRightsOwnerWeight : Network -> Script Int
+totalSvRightsOwnerWeight net = sum . map (.rewardWeight) <$> svRightsOwners net
 
-svRightOwnerNamesInDsoRules : Network -> Script [Text]
-svRightOwnerNamesInDsoRules net = do
+svRightsOwnerNamesInDsoRules : Network -> Script [Text]
+svRightsOwnerNamesInDsoRules net = do
   (_, dsoRules) <- currentDsoRules net
-  case dsoRules.svRightOwners of
+  case dsoRules.svRightsOwners of
     Some names -> pure (Set.toList names)
-    None -> fail "this network does not track SV right owners on-ledger"
+    None -> fail "this network does not track SV rights owners on-ledger"
 
-rewardStateOf : Network -> SvRightOwner -> Script RewardState
+rewardStateOf : Network -> SvRightsOwner -> Script RewardState
 rewardStateOf net owner = rewardStateNamed net owner.name
 
 rewardStateNamed : Network -> Text -> Script RewardState

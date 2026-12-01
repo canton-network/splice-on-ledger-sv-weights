@@ -17,7 +17,7 @@ import Daml.Script
 import DA.Time
 
 import Splice.Amulet
-import Splice.Amulet.SvRightOwner
+import Splice.Amulet.SvRightsOwner
 import Splice.AmuletConfig (AmuletConfig(..), USD, useTrafficBasedAppRewards)
 import Splice.AmuletRules
 import Splice.Issuance
@@ -43,14 +43,14 @@ bpsMultiplier : Int
 bpsMultiplier = 10000
 
 -- TODO(canton-network/splice#7117): This is phase 1.
--- Default `onLedgerSvRightOwners` will be set to True and eventually removed in the init helpers below in later phases.
+-- Default `onLedgerSvRightsOwners` will be set to True and eventually removed in the init helpers below in later phases.
 initMainNet : Script (AmuletApp, Party, (Party, Party, Party, Party))
 initMainNet = initDecentralizedSynchronizer False None False
 
 -- | A network whose SV reward weights are tracked on-ledger from the start, with the "sv1"
--- node operator hosting an SV right owner of the same name.
-initMainNetWithSvRightOwners : Script (AmuletApp, Party, (Party, Party, Party, Party))
-initMainNetWithSvRightOwners = initDecentralizedSynchronizer False None True
+-- node operator hosting an SV rights owner of the same name.
+initMainNetWithSvRightsOwners : Script (AmuletApp, Party, (Party, Party, Party, Party))
+initMainNetWithSvRightsOwners = initDecentralizedSynchronizer False None True
 
 
 initMainNetWithAmuletPrice : Decimal -> Script (AmuletApp, Party, (Party, Party, Party, Party))
@@ -63,15 +63,15 @@ initDevNetWithAmuletConfig : AmuletConfig USD -> Script (AmuletApp, Party, (Part
 initDevNetWithAmuletConfig amuletConfig = initDecentralizedSynchronizer True (Some amuletConfig) False
 
 initDecentralizedSynchronizer : Bool -> Optional (AmuletConfig USD) -> Bool -> Script (AmuletApp, Party, (Party, Party, Party, Party))
-initDecentralizedSynchronizer isDevNet optAmuletConfig onLedgerSvRightOwners =
-  initDecentralizedSynchronizerWithAmuletPrice isDevNet 0 1.0 optAmuletConfig onLedgerSvRightOwners
+initDecentralizedSynchronizer isDevNet optAmuletConfig onLedgerSvRightsOwners =
+  initDecentralizedSynchronizerWithAmuletPrice isDevNet 0 1.0 optAmuletConfig onLedgerSvRightsOwners
 
 initDecentralizedSynchronizerWithNonZeroRound : Bool -> Int -> Bool -> Script (AmuletApp, Party, (Party, Party, Party, Party))
-initDecentralizedSynchronizerWithNonZeroRound isDevNet initialRound onLedgerSvRightOwners =
-  initDecentralizedSynchronizerWithAmuletPrice isDevNet initialRound 1.0 None onLedgerSvRightOwners
+initDecentralizedSynchronizerWithNonZeroRound isDevNet initialRound onLedgerSvRightsOwners =
+  initDecentralizedSynchronizerWithAmuletPrice isDevNet initialRound 1.0 None onLedgerSvRightsOwners
 
 initDecentralizedSynchronizerWithAmuletPrice : Bool -> Int -> Decimal -> Optional (AmuletConfig USD) -> Bool -> Script (AmuletApp, Party, (Party, Party, Party, Party))
-initDecentralizedSynchronizerWithAmuletPrice isDevNet initialRound amuletPrice optAmuletConfig onLedgerSvRightOwners = do
+initDecentralizedSynchronizerWithAmuletPrice isDevNet initialRound amuletPrice optAmuletConfig onLedgerSvRightsOwners = do
   [sv1, sv2, sv3, sv4] <- forA ["sv1", "sv2", "sv3", "sv4"] allocateParty
 
   dso <- allocateParty "dso-party"
@@ -141,7 +141,7 @@ initDecentralizedSynchronizerWithAmuletPrice isDevNet initialRound amuletPrice o
       initialTrafficState = Map.empty
       isDevNet
       initialRound = Some initialRound
-      sv1RightOwnerName = if onLedgerSvRightOwners then Some "sv1" else None
+      sv1RightsOwnerName = if onLedgerSvRightsOwners then Some "sv1" else None
     DsoBootstrap_Bootstrap
 
   dsoUserId <- validateUserId "dso-user"
@@ -159,7 +159,7 @@ initDecentralizedSynchronizerWithAmuletPrice isDevNet initialRound amuletPrice o
     submit dso $ exerciseCmd dsoRulesCid $ DsoRules_AddSv with
       newSvParty = svParty
       newSvName = svName
-      newSvRewardWeight = if onLedgerSvRightOwners then 0 else 3 * bpsMultiplier -- Simulate the new nodes being Tier 2 SV nodes
+      newSvRewardWeight = if onLedgerSvRightsOwners then 0 else 3 * bpsMultiplier -- Simulate the new nodes being Tier 2 SV nodes
       newSvParticipantId = svName <> "-participant-id"
       joinedAsOfRound = earliestOpenRound.round
 
@@ -175,11 +175,11 @@ getSvRewardStateCid app svName = do
   [(rewardStateCid, _)] <- queryFilter @SvRewardState app.dso (\state -> state.svName == svName)
   pure rewardStateCid
 
--- | The SV right owner with the given name.
-getSvRightOwnerCid : AmuletApp -> Text -> Script (ContractId SvRightOwner)
-getSvRightOwnerCid app name = do
-  [(svRightOwnerCid, _)] <- queryFilter @SvRightOwner app.dso (\owner -> owner.name == name)
-  pure svRightOwnerCid
+-- | The SV rights owner with the given name.
+getSvRightsOwnerCid : AmuletApp -> Text -> Script (ContractId SvRightsOwner)
+getSvRightsOwnerCid app name = do
+  [(svRightsOwnerCid, _)] <- queryFilter @SvRightsOwner app.dso (\owner -> owner.name == name)
+  pure svRightsOwnerCid
 
 -- | The reward states of all SV node operators, keyed by the operator's name.
 getSvOperatorRewardStateCids : AmuletApp -> Script (TextMap.TextMap (ContractId SvRewardState))
@@ -492,7 +492,7 @@ checkSvRewardStates app = do
   -- SV rights owners have their own reward states once weights are tracked on-ledger, and the leftover
   -- reward states of SVs offboarded before the migration are purged.
   let expectedNames =
-        if onLedgerSvRightOwners dsoRules
+        if onLedgerSvRightsOwners dsoRules
           then Set.empty
           else Set.fromList $ map (.name) (Map.values dsoRules.svs) <> map (.name) (Map.values dsoRules.offboardedSvs)
   forA_ (Set.toList expectedNames) $ \name ->
@@ -501,15 +501,15 @@ checkSvRewardStates app = do
   Set.fromList [state.svName | (_, state) <- rewardStates] === expectedNames
   require "No duplicate SvRewardState contracts" $
     length rewardStates == Set.size expectedNames
-  when (onLedgerSvRightOwners dsoRules) $ checkSvRightsOwnerRewardStates app dsoRules
+  when (onLedgerSvRightsOwners dsoRules) $ checkSvRightsOwnerRewardStates app dsoRules
 
--- | Check that there's exactly one SvRightOwner per name in the DsoRules and exactly one
+-- | Check that there's exactly one SvRightsOwner per name in the DsoRules and exactly one
 -- SvRightsOwnerRewardState per SV node assignment of these SV rights owners, each on the SV node of a current or offboarded SV node operator.
 checkSvRightsOwnerRewardStates : AmuletApp -> DsoRules -> Script ()
 checkSvRightsOwnerRewardStates app dsoRules = do
-  owners <- query @SvRightOwner app.dso
+  owners <- query @SvRightsOwner app.dso
   rewardStates <- query @SvRightsOwnerRewardState app.dso
-  sort [owner.name | (_, owner) <- owners] === Set.toList (getSvRightOwners dsoRules)
+  sort [owner.name | (_, owner) <- owners] === Set.toList (getSvRightsOwners dsoRules)
   sort [(state.svRightsOwnerName, state.svNodeAssignmentId) | (_, state) <- rewardStates] ===
     sort [(owner.name, svNodeAssignmentId) | (_, owner) <- owners, (svNodeAssignmentId, _) <- TextMap.toList owner.info.svNodeAssignments]
   let svNodeNames = map (.name) (Map.values dsoRules.svs) <> map (.name) (Map.values dsoRules.offboardedSvs)

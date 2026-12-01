@@ -1,18 +1,18 @@
 -- Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
-module Splice.Scripts.SvRightOwners.Migration.TestOffboardedHosts where
+module Splice.Scripts.SvRightsOwners.Migration.TestOffboardedHosts where
 
-import Splice.Scripts.SvRightOwners.Util.Fixture
-import Splice.Scripts.SvRightOwners.Util.Governance
-import Splice.Scripts.SvRightOwners.Util.Rewards (mintThrough)
+import Splice.Scripts.SvRightsOwners.Util.Fixture
+import Splice.Scripts.SvRightsOwners.Util.Governance
+import Splice.Scripts.SvRightsOwners.Util.Rewards (mintThrough)
 import Splice.Scripts.Util (runNextIssuance)
 
 test_shouldLetOnlyTheCurrentSvNodeOperatorUnderTheHostNameMintForItsOwners = withLegacyWeights $ \net -> do
   migrateDefault net
-  owner <- newSvRightOwner "hosted-owner" net.sv2
-  addSvRightOwner net owner
-  hostedBefore <- svRightOwners net
+  owner <- newSvRightsOwner "hosted-owner" net.sv2
+  addSvRightsOwner net owner
+  hostedBefore <- svRightsOwners net
   offboardSvNodeOperator net net.sv2
   returning <- (\successor -> successor with name = net.sv2.name) <$> newSvNodeOperator "returning-sv2"
   onboard net returning >>= shouldSucceed
@@ -20,12 +20,12 @@ test_shouldLetOnlyTheCurrentSvNodeOperatorUnderTheHostNameMintForItsOwners = wit
 
   mintThrough net net.sv2 owner.name >>= shouldBeRejected "Not a sv"
   mintThrough net returning owner.name >>= shouldSucceed
-  svRightOwners net `shouldReturn` [if hosted.hostedBy == net.sv2 then hosted with hostedBy = returning else hosted | hosted <- hostedBefore]
+  svRightsOwners net `shouldReturn` [if hosted.hostedBy == net.sv2 then hosted with hostedBy = returning else hosted | hosted <- hostedBefore]
 
 test_shouldKeepHostedOwnersRewardStatesWhenTheirOperatorIsOffboarded = withLegacyWeights $ \net -> do
   migrateDefault net
-  owner <- newSvRightOwner "hosted-owner" net.sv2
-  addSvRightOwner net owner
+  owner <- newSvRightsOwner "hosted-owner" net.sv2
+  addSvRightsOwner net owner
   rewardState <- svRewardStateCidFor net owner.name
   offboardSvNodeOperator net net.sv2
 
@@ -34,10 +34,10 @@ test_shouldKeepHostedOwnersRewardStatesWhenTheirOperatorIsOffboarded = withLegac
 
 test_shouldNotRepairAnOffboardedHostingLinkWithoutAGovernanceVote = withLegacyWeights $ \net -> do
   migrateDefault net
-  owner <- newSvRightOwner "hosted-owner" net.sv2
-  addSvRightOwner net owner
+  owner <- newSvRightsOwner "hosted-owner" net.sv2
+  addSvRightsOwner net owner
   offboardSvNodeOperator net net.sv2
 
-  ownerCid <- svRightOwnerCidFor net owner.name
+  ownerCid <- svRightsOwnerCidFor net owner.name
   currentOwner <- contractPayload net ownerCid
-  pure currentOwner.info `shouldReturn` svRightOwnerInfo owner
+  pure currentOwner.info `shouldReturn` svRightsOwnerInfo owner
