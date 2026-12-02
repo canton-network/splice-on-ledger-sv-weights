@@ -2215,7 +2215,7 @@ template DsoRules with
         assertWithinDeadline "addSvRightsOwnerInstruction.expiresAt" instruction.expiresAt
         validatedRounds <- validateOpenMiningRoundTriple dso openMiningRoundTriple
         svRightsOwner <- create SvRightsOwner with dso; name = instruction.name; info = instruction.info
-        svRewardStates <- createSvRightsOwnerRewardStates dso instruction.name instruction.info.svNodeAssignments (Round $ validatedRounds.latestUsableRound.round.number + 1)
+        svRewardStates <- createSvRightsOwnerRewardStates dso instruction.name instruction.info.svNodeAssignments validatedRounds.latestUsableRound.round
         newDsoRules <- create this with
           svRightsOwners = Set.insert instruction.name <$> svRightsOwners
         return DsoRules_ExecuteAddSvRightsOwnerInstructionResult with ..
@@ -2302,7 +2302,7 @@ template DsoRules with
             addedAssignments = TextMap.filterWithKey (\svNodeAssignmentId _ -> not $ TextMap.member svNodeAssignmentId currentSvRightsOwner.info.svNodeAssignments) info.svNodeAssignments
         archiveSvRightsOwnerRewardStates dso instruction.name removedAssignments
         validatedRounds <- validateOpenMiningRoundTriple dso openMiningRoundTriple
-        svRewardStates <- createSvRightsOwnerRewardStates dso instruction.name addedAssignments (Round $ validatedRounds.latestUsableRound.round.number + 1)
+        svRewardStates <- createSvRightsOwnerRewardStates dso instruction.name addedAssignments validatedRounds.latestUsableRound.round
         return DsoRules_ExecuteUpdateSvRightsOwnerInfoInstructionResult with svRightsOwner; svRewardStates
 
     nonconsuming choice DsoRules_ExpireUpdateSvRightsOwnerInfoInstruction : DsoRules_ExpireUpdateSvRightsOwnerInfoInstructionResult
@@ -2629,14 +2629,14 @@ createPerSvContracts DsoRules{..} DsoRules_AddSv{..} = do
       numCouponsIssued = 0
 
 createSvRightsOwnerRewardStates : Party -> Text -> TextMap SvNodeAssignment -> Round -> Update (TextMap (ContractId SvRightsOwnerRewardState))
-createSvRightsOwnerRewardStates dso svRightsOwnerName svNodeAssignments joinedAsOfRound =
+createSvRightsOwnerRewardStates dso svRightsOwnerName svNodeAssignments lastRoundCollected =
   TSU.textMapTraverseWithKey svNodeAssignments $ \svNodeAssignmentId _ ->
     create SvRightsOwnerRewardState with
       dso
       svRightsOwnerName
       svNodeAssignmentId
       state = RewardState with
-        lastRoundCollected = Round (joinedAsOfRound.number - 1)
+        lastRoundCollected
         numRoundsMissed = 0
         numRoundsCollected = 0
         numCouponsIssued = 0

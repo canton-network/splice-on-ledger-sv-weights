@@ -101,7 +101,7 @@ template DsoBootstrap with
                     rightsOwnerParty = sv1Party
                     svNodeAssignments = TextMap.singleton "assignment-1" assignment
             create SvRightsOwner with dso; name = rightsOwnerName; info
-            void $ createSvRightsOwnerRewardStates dso rightsOwnerName info.svNodeAssignments sv1SvInfo.joinedAsOfRound
+            void $ createSvRightsOwnerRewardStates dso rightsOwnerName info.svNodeAssignments (Round (sv1SvInfo.joinedAsOfRound.number - 1))
           None -> createPerSvContracts dsoRules addSvChoiceArgs
         createPerSvPartyContracts dso sv1Party sv1Name sv1SynchronizerNodes (Some amuletPrice) (getVoteCooldownTime config)
         return DsoBootstrap_BootstrapResult
