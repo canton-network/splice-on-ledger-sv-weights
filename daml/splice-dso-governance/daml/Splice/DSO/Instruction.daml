@@ -56,16 +56,6 @@ template AddSvRightsOwnerInstruction with
 instance HasCheckedFetch AddSvRightsOwnerInstruction ForDso where
   contractGroupId instr = ForDso instr.dso
 
-template RemoveSvRightsOwnerInstruction with
-    dso : Party
-    name : Text -- ^ The name of the SV rights owner to remove.
-    expiresAt : Time -- ^ When this contract can be archived.
-  where
-    signatory dso
-
-instance HasCheckedFetch RemoveSvRightsOwnerInstruction ForDso where
-  contractGroupId instr = ForDso instr.dso
-
 template UpdateSvRightsOwnerInfoInstruction with
     dso : Party
     name : Text -- ^ The name of the SV rights owner to update.

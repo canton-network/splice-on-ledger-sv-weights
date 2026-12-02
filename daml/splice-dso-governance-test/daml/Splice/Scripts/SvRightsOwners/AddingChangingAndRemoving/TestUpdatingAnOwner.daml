@@ -37,13 +37,11 @@ test_shouldUpdateTheSvRightsOwnerWeightAndKeepItsRewardState = withTwoSvRightsOw
     dso = net.app.dso; name = newcomer.name; baseInfo = base; newInfo = svRightsOwnerInfo raised; expiresAt = addRelTime votedAt rules.config.actionConfirmationTimeout
   svRightsOwners net `shouldReturn` [newcomer, net.genesisOwner]
 
-  genesisCid <- svRightsOwnerCidFor net net.genesisOwner.name
   newcomerState <- svRewardStateCidFor net newcomer.name
   stateBefore <- rewardStateOf net newcomer
   rulesBefore <- dsoRules net
   stranger <- allocateParty "stranger"
   executeUpdate net stranger instruction >>= shouldBeRejected "SV party is an actual SV"
-  executeUpdateWith net net.sv1.party instruction genesisCid >>= shouldBeRejected contractNameMismatch
   expireUpdate net net.sv1.party instruction >>= shouldBeRejected "Ledger time is strictly before deadline 'updateSvRightsOwnerInfoInstruction.expiresAt'"
   executeUpdate net net.sv3.party instruction >>= shouldSucceed
 
@@ -143,12 +141,10 @@ test_shouldLetAnUpdateThatCanNoLongerSucceedOnlyExpireFromTheDeadline = withTwoS
   let genesisBase = svRightsOwnerInfo net.genesisOwner
   raise <- voteToUpdate net newcomer.name (svRightsOwnerInfo newcomer) (svRightsOwnerInfo (newcomer with rewardWeight = tier1RewardWeight))
   genesisUpdate <- voteToUpdate net net.genesisOwner.name genesisBase (withRewardWeight tier2RewardWeight genesisBase)
-  removal <- voteToRemove net newcomer.name
-  removedCid <- svRightsOwnerCidFor net newcomer.name
   stranger <- allocateParty "stranger"
 
-  executeRemoval net net.sv1.party removal >>= shouldSucceed
-  executeUpdateWith net net.sv1.party raise removedCid >>= shouldBeRejected "SV rights owner \"newcomer\" exists"
+  voteToRemove net newcomer.name
+  executeUpdate net net.sv1.party raise >>= shouldBeRejected "SV rights owner \"newcomer\" exists"
   expireUpdate net stranger raise >>= shouldBeRejected "SV party is an actual SV"
   expireUpdate net net.sv1.party raise >>= shouldBeRejected "Ledger time is strictly before deadline 'updateSvRightsOwnerInfoInstruction.expiresAt'"
   instructionExpiresAt net genesisUpdate >>= setTime
@@ -171,7 +167,8 @@ test_shouldApplyEveryPassedUpdateAndGovernCoHostedSvRightsOwnersIndependently = 
   raise <- voteToUpdate net newcomer.name base (svRightsOwnerInfo raised)
   move <- voteToUpdate net newcomer.name base (svRightsOwnerInfo (newcomer with hostedBy = net.sv3))
   rotation <- voteToUpdate net cotenant.name (svRightsOwnerInfo cotenant) (svRightsOwnerInfo rotated)
-  removal <- voteToRemove net cotenant.name
+
+  removal <- openVote net $ removeAction cotenant.name
 
   executeUpdate net net.sv3.party raise >>= shouldSucceed
   executeUpdate net net.sv4.party rotation >>= shouldSucceed
@@ -181,7 +178,7 @@ test_shouldApplyEveryPassedUpdateAndGovernCoHostedSvRightsOwnersIndependently = 
   newcomerCid <- svRightsOwnerCidFor net newcomer.name
   newcomerState <- svRewardStateCidFor net newcomer.name
   stateBefore <- rewardStateOf net moved
-  executeRemoval net net.sv1.party removal >>= shouldSucceed
+  closeVoteAs net net.sv1.party removal >>= shouldSucceed
 
   expectActive net newcomerCid
   expectActive net newcomerState

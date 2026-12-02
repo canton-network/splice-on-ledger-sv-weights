@@ -50,23 +50,11 @@ addAs net party owner = attempt net party $ \dsoRulesCid -> exerciseCmd dsoRules
 removeAs : Network -> Party -> Text -> Script Attempt
 removeAs net party name = attempt net party $ \dsoRulesCid -> exerciseCmd dsoRulesCid DsoRules_RemoveSvRightsOwner with name
 
-voteToRemove : Network -> Text -> Script (ContractId RemoveSvRightsOwnerInstruction)
-voteToRemove net name = instructionRecordedBy net $ passVote net $
-  SRARC_RemoveSvRightsOwner DsoRules_RemoveSvRightsOwner with name
+voteToRemove : Network -> Text -> Script ()
+voteToRemove net name = passVote net $ removeAction name
 
-executeRemoval : Network -> Party -> ContractId RemoveSvRightsOwnerInstruction -> Script Attempt
-executeRemoval net svOperator instructionCid = do
-  instruction <- contractPayload net instructionCid
-  svRightsOwnerCid <- svRightsOwnerCidFor net instruction.name
-  executeRemovalWith net svOperator instructionCid svRightsOwnerCid
-
-executeRemovalWith : Network -> Party -> ContractId RemoveSvRightsOwnerInstruction -> ContractId Amulet.SvRightsOwner -> Script Attempt
-executeRemovalWith net svOperator instructionCid svRightsOwnerCid = attempt net svOperator $ \dsoRulesCid ->
-  exerciseCmd dsoRulesCid DsoRules_ExecuteRemoveSvRightsOwnerInstruction with instructionCid; svRightsOwnerCid; svOperator
-
-expireRemoval : Network -> Party -> ContractId RemoveSvRightsOwnerInstruction -> Script Attempt
-expireRemoval net svOperator instructionCid = attempt net svOperator $ \dsoRulesCid ->
-  exerciseCmd dsoRulesCid DsoRules_ExpireRemoveSvRightsOwnerInstruction with instructionCid; svOperator
+removeAction : Text -> DsoRules_ActionRequiringConfirmation
+removeAction name = SRARC_RemoveSvRightsOwner DsoRules_RemoveSvRightsOwner with name
 
 voteToUpdate : Network -> Text -> Amulet.SvRightsOwnerInfo -> Amulet.SvRightsOwnerInfo -> Script (ContractId UpdateSvRightsOwnerInfoInstruction)
 voteToUpdate net name baseInfo newInfo = instructionRecordedBy net $ passVote net $
@@ -78,14 +66,9 @@ updateAs net party name baseInfo newInfo = attempt net party $ \dsoRulesCid ->
 
 executeUpdate : Network -> Party -> ContractId UpdateSvRightsOwnerInfoInstruction -> Script Attempt
 executeUpdate net svOperator instructionCid = do
-  instruction <- contractPayload net instructionCid
-  svRightsOwnerCidFor net instruction.name >>= executeUpdateWith net svOperator instructionCid
-
-executeUpdateWith : Network -> Party -> ContractId UpdateSvRightsOwnerInfoInstruction -> ContractId Amulet.SvRightsOwner -> Script Attempt
-executeUpdateWith net svOperator instructionCid svRightsOwnerCid = do
   openMiningRoundTriple <- DsoTestUtils.getOpenMiningRoundTriple net.app
   attempt net svOperator $ \dsoRulesCid ->
-    exerciseCmd dsoRulesCid DsoRules_ExecuteUpdateSvRightsOwnerInfoInstruction with instructionCid; svRightsOwnerCid; openMiningRoundTriple; svOperator
+    exerciseCmd dsoRulesCid DsoRules_ExecuteUpdateSvRightsOwnerInfoInstruction with instructionCid; openMiningRoundTriple; svOperator
 
 updateRightsOwnerWeight : Network -> SvRightsOwner -> Int -> Script ()
 updateRightsOwnerWeight net owner weight = do
@@ -124,6 +107,12 @@ passVote net dsoAction = do
 
 openVote : Network -> DsoRules_ActionRequiringConfirmation -> Script (ContractId VoteRequest)
 openVote net dsoAction = DsoTestUtils.initiateAndCastVote net.app (svParties net) None ARC_DsoRules with dsoAction
+
+closeVoteAs : Network -> Party -> ContractId VoteRequest -> Script Attempt
+closeVoteAs net svOperator requestCid = do
+  amuletRulesCid <- amuletRules net
+  attempt net svOperator $ \dsoRulesCid -> exerciseCmd dsoRulesCid DsoRules_CloseVoteRequest with
+    requestCid; amuletRulesCid = Some amuletRulesCid; sv = Some svOperator
 
 confirmOnboarding : Network -> Party -> Text -> Int -> Script (ContractId SvOnboardingConfirmed)
 confirmOnboarding net candidate name rewardWeight = do
@@ -200,21 +189,6 @@ purge net name rewardStateCid = attempt net net.sv1.party $ \dsoRulesCid ->
 expireMigration : Network -> Party -> ContractId MigrateToOnLedgerSvRightsOwnersInstruction -> Script Attempt
 expireMigration net svOperator instructionCid = attempt net svOperator $ \dsoRulesCid ->
   exerciseCmd dsoRulesCid DsoRules_ExpireMigrateToOnLedgerSvRightsOwnersInstruction with instructionCid; svOperator
-
-removalRequestedFor : Network -> Text -> Script (ContractId RemoveSvRightsOwnerInstruction)
-removalRequestedFor net name = addOwnerNamed net name >> voteToRemove net name
-
-remove : Network -> ContractId RemoveSvRightsOwnerInstruction -> Text -> Script Attempt
-remove net instructionCid ownerName = svRightsOwnerCidFor net ownerName >>= executeRemovalWith net net.sv1.party instructionCid
-
-infoUpdateRequestedFor : Network -> Text -> Script (ContractId UpdateSvRightsOwnerInfoInstruction)
-infoUpdateRequestedFor net name = do
-  addOwnerNamed net "sv2"
-  [(_, owner)] <- queryFilter @Amulet.SvRightsOwner net.app.dso (\owner -> owner.name == name)
-  voteToUpdate net name owner.info (withRewardWeight tier2RewardWeight owner.info)
-
-updateInfo : Network -> ContractId UpdateSvRightsOwnerInfoInstruction -> Text -> Script Attempt
-updateInfo net instructionCid ownerName = svRightsOwnerCidFor net ownerName >>= executeUpdateWith net net.sv1.party instructionCid
 
 rewardCoupon : Network -> Text -> Text -> Text -> Script Attempt
 rewardCoupon net mapKey ownerName rewardStateName = do

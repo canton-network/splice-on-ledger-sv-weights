@@ -299,14 +299,7 @@ data DsoRules_ExpireAddSvRightsOwnerInstructionResult = DsoRules_ExpireAddSvRigh
   deriving (Serializable)
 
 data DsoRules_RemoveSvRightsOwnerResult = DsoRules_RemoveSvRightsOwnerResult with
-    instruction : ContractId RemoveSvRightsOwnerInstruction
-  deriving (Serializable)
-
-data DsoRules_ExecuteRemoveSvRightsOwnerInstructionResult = DsoRules_ExecuteRemoveSvRightsOwnerInstructionResult with
     newDsoRules : ContractId DsoRules
-  deriving (Serializable)
-
-data DsoRules_ExpireRemoveSvRightsOwnerInstructionResult = DsoRules_ExpireRemoveSvRightsOwnerInstructionResult
   deriving (Serializable)
 
 data DsoRules_UpdateSvRightsOwnerInfoResult = DsoRules_UpdateSvRightsOwnerInfoResult with
@@ -2246,53 +2239,23 @@ template DsoRules with
         assertDeadlineExceeded "addSvRightsOwnerInstruction.expiresAt" instruction.expiresAt
         return DsoRules_ExpireAddSvRightsOwnerInstructionResult
 
-    nonconsuming choice DsoRules_RemoveSvRightsOwner : DsoRules_RemoveSvRightsOwnerResult
+    choice DsoRules_RemoveSvRightsOwner : DsoRules_RemoveSvRightsOwnerResult
       with
         name : Text -- ^ The name of the SV rights owner to remove; must be in use.
       controller dso
       do
         requireOnLedgerSvRightsOwners this
         requireRemovableSvRightsOwner this name
-        now <- getTime
-        instruction <- create RemoveSvRightsOwnerInstruction with
-          dso
-          name
-          expiresAt = now `addRelTime` config.actionConfirmationTimeout
-        return DsoRules_RemoveSvRightsOwnerResult with instruction
-
-    choice DsoRules_ExecuteRemoveSvRightsOwnerInstruction : DsoRules_ExecuteRemoveSvRightsOwnerInstructionResult
-      with
-        instructionCid : ContractId RemoveSvRightsOwnerInstruction
-        svRightsOwnerCid : ContractId SvRightsOwner
-        svOperator : Party
-      controller svOperator
-      do
-        requireOnLedgerSvRightsOwners this
-        _ <- getAndValidateSvParty this (Some svOperator)
-        instruction <- fetchAndArchive (ForDso with dso) instructionCid
-        requireRemovableSvRightsOwner this instruction.name
-        assertWithinDeadline "removeSvRightsOwnerInstruction.expiresAt" instruction.expiresAt
-        let forSv = ForSv with dso; svName = instruction.name
-        svRightsOwner <- fetchAndArchive forSv svRightsOwnerCid
+        (svRightsOwnerCid, svRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name)
+        -- Fetched via `fetchByKey` above
+        potentiallyUnsafeArchive svRightsOwnerCid
         -- We archive the reward states together with the SV rights owner to avoid having to track
         -- removed SV rights owners just to prevent them from minting the same round twice.
         -- An SV rights owner re-added under the same name starts after the latest usable round, so it cannot mint a round twice.
-        archiveSvRightsOwnerRewardStates dso instruction.name (map fst $ TextMap.toList svRightsOwner.info.svNodeAssignments)
+        archiveSvRightsOwnerRewardStates dso name (map fst $ TextMap.toList svRightsOwner.info.svNodeAssignments)
         newDsoRules <- create this with
-          svRightsOwners = Set.delete instruction.name <$> svRightsOwners
-        return DsoRules_ExecuteRemoveSvRightsOwnerInstructionResult with ..
-
-    nonconsuming choice DsoRules_ExpireRemoveSvRightsOwnerInstruction : DsoRules_ExpireRemoveSvRightsOwnerInstructionResult
-      with
-        instructionCid : ContractId RemoveSvRightsOwnerInstruction
-        svOperator : Party
-      controller svOperator
-      do
-        requireOnLedgerSvRightsOwners this
-        _ <- getAndValidateSvParty this (Some svOperator)
-        instruction <- fetchAndArchive (ForDso with dso) instructionCid
-        assertDeadlineExceeded "removeSvRightsOwnerInstruction.expiresAt" instruction.expiresAt
-        return DsoRules_ExpireRemoveSvRightsOwnerInstructionResult
+          svRightsOwners = Set.delete name <$> svRightsOwners
+        return DsoRules_RemoveSvRightsOwnerResult with ..
 
     nonconsuming choice DsoRules_UpdateSvRightsOwnerInfo : DsoRules_UpdateSvRightsOwnerInfoResult
       with
@@ -2324,7 +2287,6 @@ template DsoRules with
     nonconsuming choice DsoRules_ExecuteUpdateSvRightsOwnerInfoInstruction : DsoRules_ExecuteUpdateSvRightsOwnerInfoInstructionResult
       with
         instructionCid : ContractId UpdateSvRightsOwnerInfoInstruction
-        svRightsOwnerCid : ContractId SvRightsOwner
         openMiningRoundTriple : OpenMiningRoundTriple
           -- ^ Determines the latest usable round; added SV node assignments start collecting rewards in the round after it.
         svOperator : Party
@@ -2335,7 +2297,9 @@ template DsoRules with
         instruction <- fetchAndArchive (ForDso with dso) instructionCid
         requireSvRightsOwnerExists this instruction.name
         assertWithinDeadline "updateSvRightsOwnerInfoInstruction.expiresAt" instruction.expiresAt
-        currentSvRightsOwner <- fetchAndArchive (ForSv with dso; svName = instruction.name) svRightsOwnerCid
+        (svRightsOwnerCid, currentSvRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name = instruction.name)
+        -- Fetched via `fetchByKey` above
+        potentiallyUnsafeArchive svRightsOwnerCid
         let info = patch instruction.newInfo instruction.baseInfo currentSvRightsOwner.info
         requireSameBeneficiaries currentSvRightsOwner.info info
         requireRewardNodeOperatorExists this info

@@ -3,19 +3,9 @@
 
 module Splice.Scripts.SvRightsOwners.AddingChangingAndRemoving.TestRemovingAnOwner where
 
-import DA.Assert ((===))
 import qualified DA.TextMap as TextMap
-import DA.Time (addRelTime)
 
-import Daml.Script
-
-import Splice.DSO.Instruction (RemoveSvRightsOwnerInstruction(..))
 import Splice.DSO.SvState (RewardState(..))
-import Splice.DsoRules
-  ( DsoRules_ActionRequiringConfirmation(..)
-  , DsoRules_CloseVoteRequest(..)
-  , DsoRules_RemoveSvRightsOwner(..)
-  )
 
 import Splice.Scripts.SvRightsOwners.Util.Fixture
 import Splice.Scripts.SvRightsOwners.Util.Governance
@@ -30,73 +20,28 @@ test_shouldRemoveTheSvRightsOwnerButNeverTheLastOne = withOnLedgerWeights $ \net
   removeAs net net.app.dso "no-such-owner" >>= shouldBeRejected "SV rights owner \"no-such-owner\" exists"
   removeAs net net.app.dso "SV1" >>= shouldBeRejected "SV rights owner \"SV1\" exists"
   removeAs net net.app.dso net.sv2.name >>= shouldBeRejected "SV rights owner \"sv2\" exists"
-  votedAt <- getTime
-  (_, rules) <- currentDsoRules net
-
-  genesisRemoval <- voteToRemove net net.genesisOwner.name
-  newcomerRemoval <- voteToRemove net newcomer.name
-
-  contractPayload net genesisRemoval `shouldReturn` RemoveSvRightsOwnerInstruction with
-    dso = net.app.dso; name = net.genesisOwner.name; expiresAt = addRelTime votedAt rules.config.actionConfirmationTimeout
-  svRightsOwners net `shouldReturn` [newcomer, net.genesisOwner]
-  svRightsOwnerNamesInDsoRules net `shouldReturn` [newcomer.name, net.genesisOwner.name]
-
-  executeRemoval net net.sv1.party genesisRemoval >>= shouldSucceed
-  executeRemoval net net.sv1.party newcomerRemoval >>= shouldBeRejected "There is more than one SV rights owner"
+  genesisRemoval <- openVote net $ removeAction net.genesisOwner.name
+  newcomerRemoval <- openVote net $ removeAction newcomer.name
+  closeVoteAs net net.sv1.party genesisRemoval >>= shouldSucceed
+  closeVoteAs net net.sv1.party newcomerRemoval >>= shouldBeRejected "There is more than one SV rights owner"
 
   expectActive net newcomerRemoval
   svRightsOwners net `shouldReturn` [newcomer]
   svRightsOwnerNamesInDsoRules net `shouldReturn` [newcomer.name]
   svRewardStateNames net `shouldReturn` [newcomer.name]
 
-test_shouldRejectTheWholeVoteCloseWhenTheRemovalIsNoLongerValid = withTwoSvRightsOwners $ \net newcomer -> do
-  instruction <- voteToRemove net newcomer.name
-  staleRequest <- openVote net $
-    SRARC_RemoveSvRightsOwner DsoRules_RemoveSvRightsOwner with name = newcomer.name
-  executeRemoval net net.sv1.party instruction >>= shouldSucceed
-
-  currentRules <- dsoRules net
-  currentAmuletRules <- amuletRules net
-  refusedFor net net.sv1.party "SV rights owner \"newcomer\" exists" $
-    exerciseCmd currentRules DsoRules_CloseVoteRequest with
-      requestCid = staleRequest
-      amuletRulesCid = Some currentAmuletRules
-      sv = Some net.sv1.party
-
-  expectActive net staleRequest
-  svRightsOwners net `shouldReturn` [net.genesisOwner]
-
-test_shouldLetOnlyOneOfTwoRemovalInstructionsForTheSameSvRightsOwnerExecute = withTwoSvRightsOwners $ \net newcomer -> do
-  firstInstruction <- voteToRemove net newcomer.name
-  secondInstruction <- voteToRemove net newcomer.name
-  expectActive net firstInstruction
-  expectActive net secondInstruction
-  removedCid <- svRightsOwnerCidFor net newcomer.name
-
-  executeRemoval net net.sv1.party firstInstruction >>= shouldSucceed
-  executeRemovalWith net net.sv1.party secondInstruction removedCid >>= shouldBeRejected "SV rights owner \"newcomer\" exists"
-
-  expectActive net secondInstruction
-
-  instructionExpiresAt net secondInstruction >>= setTime
-  expireRemoval net net.sv1.party secondInstruction >>= shouldSucceed
-
-  expectArchived net secondInstruction
-  svRightsOwners net `shouldReturn` [net.genesisOwner]
-
-test_shouldLetAnySvOperatorExecuteTheRemovalWithTheCurrentContracts = withTwoSvRightsOwners $ \net newcomer -> do
-  newcomer.hostedBy === net.sv2
-  instruction <- voteToRemove net newcomer.name
-  genesisCid <- svRightsOwnerCidFor net net.genesisOwner.name
+test_shouldRejectClosingTheSecondRemovalVoteForTheSameSvRightsOwner = withTwoSvRightsOwners $ \net newcomer -> do
+  firstVote <- openVote net $ removeAction newcomer.name
+  secondVote <- openVote net $ removeAction newcomer.name
 
   setBeneficiaries net newcomer newcomer.beneficiaries
   newcomerCid <- svRightsOwnerCidFor net newcomer.name
   newcomerState <- svRewardStateCidFor net newcomer.name
-  executeRemovalWith net net.sv1.party instruction genesisCid >>= shouldBeRejected contractNameMismatch
+  closeVoteAs net net.sv3.party firstVote >>= shouldSucceed
+  closeVoteAs net net.sv1.party secondVote >>= shouldBeRejected "SV rights owner \"newcomer\" exists"
 
-  executeRemoval net net.sv3.party instruction >>= shouldSucceed
-
-  expectArchived net instruction
+  expectArchived net firstVote
+  expectActive net secondVote
   expectArchived net newcomerCid
   expectArchived net newcomerState
   svRightsOwners net `shouldReturn` [net.genesisOwner]
@@ -110,7 +55,7 @@ test_shouldAllowReAddingARemovedSvRightsOwnerUnderTheSameName = withTwoSvRightsO
   voteToUpdate net newcomer.name base atSv4 >>= executeUpdate net net.sv1.party >>= shouldSucceed
   svRewardStateNames net `shouldReturn` [newcomer.name, newcomer.name, net.genesisOwner.name]
 
-  voteToRemove net newcomer.name >>= executeRemoval net net.sv1.party >>= shouldSucceed
+  voteToRemove net newcomer.name
   svRewardStateNames net `shouldReturn` [net.genesisOwner.name]
 
   [_, (_, latestUsableRound)] <- getOpenRoundsSorted net.app
@@ -128,22 +73,6 @@ test_shouldAllowReAddingARemovedSvRightsOwnerUnderTheSameName = withTwoSvRightsO
   mintThrough net net.sv3 readded.name >>= shouldBeRejected "is greater than the last round a reward has been received for"
   runNextIssuance net.app
   mintThrough net net.sv3 readded.name >>= shouldSucceed
-
-test_shouldExpireAnUnexecutedInstructionOnlyFromTheDeadline = withTwoSvRightsOwners $ \net newcomer -> do
-  instruction <- voteToRemove net newcomer.name
-  stranger <- allocateParty "stranger"
-
-  expireRemoval net stranger instruction >>= shouldBeRejected "SV party is an actual SV"
-  expireRemoval net net.sv1.party instruction >>= shouldBeRejected "Ledger time is strictly before deadline 'removeSvRightsOwnerInstruction.expiresAt'"
-  instructionExpiresAt net instruction >>= setTime
-  executeRemoval net net.sv1.party instruction >>= shouldBeRejected "Ledger time is at or past deadline 'removeSvRightsOwnerInstruction.expiresAt'"
-
-  expireRemoval net net.sv1.party instruction >>= shouldSucceed
-
-  expectArchived net instruction
-  svRightsOwners net `shouldReturn` [newcomer, net.genesisOwner]
-  svRightsOwnerNamesInDsoRules net `shouldReturn` [newcomer.name, net.genesisOwner.name]
-  svRewardStateNames net `shouldReturn` [newcomer.name, net.genesisOwner.name]
 
 test_shouldRefuseRemovingAnSvRightsOwnerUnderLegacyWeightManagement = withLegacyWeights $ \net ->
   removeAs net net.app.dso net.genesisOwner.name >>= shouldBeRejected "svRightsOwners are tracked on-ledger"

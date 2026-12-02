@@ -31,8 +31,7 @@ test_shouldAllowChangingTheTotalSvRightsOwnerWeight = withOnLedgerWeights $ \net
   updateRightsOwnerWeight net owner (owner.rewardWeight - 1)
   totalSvRightsOwnerWeight net `shouldReturn` initialTotal + owner.rewardWeight - 1
 
-  removal <- voteToRemove net owner.name
-  executeRemoval net net.sv1.party removal >>= shouldSucceed
+  voteToRemove net owner.name
   totalSvRightsOwnerWeight net `shouldReturn` initialTotal
 
 migrationWithChangedTotalWeightIsRefused : Network -> Int -> Script ()
