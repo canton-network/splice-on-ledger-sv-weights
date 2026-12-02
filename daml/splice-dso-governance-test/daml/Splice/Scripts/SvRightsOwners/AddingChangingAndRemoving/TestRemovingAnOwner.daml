@@ -34,24 +34,14 @@ test_shouldRejectClosingTheSecondRemovalVoteForTheSameSvRightsOwner = withTwoSvR
   firstVote <- openVote net $ removeAction newcomer.name
   secondVote <- openVote net $ removeAction newcomer.name
 
-  closeVoteAs net net.sv1.party firstVote >>= shouldSucceed
+  setBeneficiaries net newcomer newcomer.beneficiaries
+  newcomerCid <- svRightsOwnerCidFor net newcomer.name
+  newcomerState <- svRewardStateCidFor net newcomer.name
+  closeVoteAs net net.sv3.party firstVote >>= shouldSucceed
   closeVoteAs net net.sv1.party secondVote >>= shouldBeRejected "SV rights owner \"newcomer\" exists"
 
   expectArchived net firstVote
   expectActive net secondVote
-  svRightsOwners net `shouldReturn` [net.genesisOwner]
-  svRightsOwnerNamesInDsoRules net `shouldReturn` [net.genesisOwner.name]
-  svRewardStateNames net `shouldReturn` [net.genesisOwner.name]
-
-test_shouldRemoveTheCurrentSvRightsOwnerContractWhenTheVoteCloses = withTwoSvRightsOwners $ \net newcomer -> do
-  removal <- openVote net $ removeAction newcomer.name
-
-  setBeneficiaries net newcomer newcomer.beneficiaries
-  newcomerCid <- svRightsOwnerCidFor net newcomer.name
-  newcomerState <- svRewardStateCidFor net newcomer.name
-  closeVoteAs net net.sv3.party removal >>= shouldSucceed
-
-  expectArchived net removal
   expectArchived net newcomerCid
   expectArchived net newcomerState
   svRightsOwners net `shouldReturn` [net.genesisOwner]
