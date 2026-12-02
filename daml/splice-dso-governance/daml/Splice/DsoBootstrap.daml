@@ -83,6 +83,12 @@ template DsoBootstrap with
               svRightsOwners = Set.singleton <$> sv1RightsOwnerName
         create dsoRules
         -- create initial per-sv and per-operator contracts for sv1
+        let addSvChoiceArgs = DsoRules_AddSv with
+              newSvParty = sv1Party
+              newSvName = sv1Name
+              newSvParticipantId = sv1ParticipantId
+              joinedAsOfRound = fromOptional (Round 0) result.initialRound
+              newSvRewardWeight = sv1RewardWeight
         case sv1RightsOwnerName of
           Some rightsOwnerName -> do
             let assignment = SvNodeAssignment with
@@ -96,7 +102,6 @@ template DsoBootstrap with
                     svNodeAssignments = TextMap.singleton "assignment-1" assignment
             create SvRightsOwner with dso; name = rightsOwnerName; info
             void $ createSvRightsOwnerRewardStates dso rightsOwnerName info.svNodeAssignments sv1SvInfo.joinedAsOfRound
-          None ->
-            void $ createSvRewardState dso sv1Name sv1SvInfo.joinedAsOfRound
+          None -> createPerSvContracts dsoRules addSvChoiceArgs
         createPerSvPartyContracts dso sv1Party sv1Name sv1SynchronizerNodes (Some amuletPrice) (getVoteCooldownTime config)
         return DsoBootstrap_BootstrapResult
