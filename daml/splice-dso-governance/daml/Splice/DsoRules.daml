@@ -2287,7 +2287,6 @@ template DsoRules with
     nonconsuming choice DsoRules_ExecuteUpdateSvRightsOwnerInfoInstruction : DsoRules_ExecuteUpdateSvRightsOwnerInfoInstructionResult
       with
         instructionCid : ContractId UpdateSvRightsOwnerInfoInstruction
-        svRightsOwnerCid : ContractId SvRightsOwner
         openMiningRoundTriple : OpenMiningRoundTriple
           -- ^ Determines the latest usable round; added SV node assignments start collecting rewards in the round after it.
         svOperator : Party
@@ -2298,7 +2297,9 @@ template DsoRules with
         instruction <- fetchAndArchive (ForDso with dso) instructionCid
         requireSvRightsOwnerExists this instruction.name
         assertWithinDeadline "updateSvRightsOwnerInfoInstruction.expiresAt" instruction.expiresAt
-        currentSvRightsOwner <- fetchAndArchive (ForSv with dso; svName = instruction.name) svRightsOwnerCid
+        (svRightsOwnerCid, currentSvRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name = instruction.name)
+        -- Fetched via `fetchByKey` above
+        potentiallyUnsafeArchive svRightsOwnerCid
         let info = patch instruction.newInfo instruction.baseInfo currentSvRightsOwner.info
         requireSameBeneficiaries currentSvRightsOwner.info info
         requireRewardNodeOperatorExists this info
