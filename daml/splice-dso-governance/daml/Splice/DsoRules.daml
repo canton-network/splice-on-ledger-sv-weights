@@ -1651,15 +1651,14 @@ template DsoRules with
         require "OpenRound is open" (openRound.opensAt <= now)
 
         require "There is at least one SV rights owner to mint for" (not $ TextMap.null svRightsOwnerRewardInputs)
-        outputs <- forA (TextMap.toList svRightsOwnerRewardInputs) $ \(svRightsOwnerName, (svRightsOwnerCid, rewardStateCid)) -> do
+        outputs <- TSU.textMapTraverseWithKey svRightsOwnerRewardInputs $ \svRightsOwnerName (svRightsOwnerCid, rewardStateCid) -> do
           let forSv = ForSv with dso; svName = svRightsOwnerName
           svRightsOwner <- fetchChecked forSv svRightsOwnerCid
           let info = svRightsOwner.info
           rewardState <- fetchAndArchive forSv rewardStateCid
           let svNodeAssignmentId = rewardState.svNodeAssignmentId
-          assignment <- case TextMap.lookup svNodeAssignmentId info.svNodeAssignments of
-            Some assignment -> pure assignment
-            None -> fail ("SV node assignment " <> show svNodeAssignmentId <> " of SV rights owner " <> show svRightsOwnerName <> " does not exist")
+          assignment <- optional (fail ("SV node assignment " <> show svNodeAssignmentId <> " of SV rights owner " <> show svRightsOwnerName <> " does not exist")) pure $
+            TextMap.lookup svNodeAssignmentId info.svNodeAssignments
           require ("SV node assignment " <> show svNodeAssignmentId <> " of SV rights owner " <> show svRightsOwnerName <> " mints through SV node " <> show svOperatorInfo.name) $
             assignment.svNodeName == svOperatorInfo.name
           let state = rewardState.state
@@ -1686,11 +1685,11 @@ template DsoRules with
               svRightsOwnerName = Some svRightsOwnerName
             pure (beneficiary, couponCid)
 
-          pure (svRightsOwnerName, newRewardStateCid, Map.fromList couponCids)
+          pure (newRewardStateCid, Map.fromList couponCids)
 
         return DsoRules_ReceiveSvRewardCouponV2Result with
-          svRewardStates = TextMap.fromList [(svRightsOwnerName, stateCid) | (svRightsOwnerName, stateCid, _) <- outputs]
-          svRewardCoupons = TextMap.fromList [(svRightsOwnerName, coupons) | (svRightsOwnerName, _, coupons) <- outputs]
+          svRewardStates = fmap fst outputs
+          svRewardCoupons = fmap snd outputs
 
     -- Batch expiry of unclaimed rewards for a specific claimed round
     -----------------------------------------------------------------
@@ -2156,26 +2155,23 @@ template DsoRules with
         assertWithinDeadline "migrateToOnLedgerSvRightsOwnersInstruction.expiresAt" instruction.expiresAt
         requireMigratableToOnLedgerSvRightsOwners this instruction.svRightsOwners
         require "Reward states are provided for exactly the SV node operators" $
-          Set.fromList (map fst $ TextMap.toList svOperatorRewardStateCids) == getSvOperatorNames this
-        svOperatorRewardStates <- forA (TextMap.toList svOperatorRewardStateCids) $ \(svName, rewardStateCid) -> do
-          rewardState <- fetchAndArchive (ForSv with dso; svName) rewardStateCid
-          pure (svName, rewardState.state)
-        svRightsOwners <- forA (TextMap.toList instruction.svRightsOwners) $ \(svRightsOwnerName, info) -> do
+          Set.fromList (TSU.textMapKeys svOperatorRewardStateCids) == getSvOperatorNames this
+        svOperatorRewardStates <- TSU.textMapTraverseWithKey svOperatorRewardStateCids $ \svName rewardStateCid ->
+          (.state) <$> fetchAndArchive (ForSv with dso; svName) rewardStateCid
+        svRightsOwners <- TSU.textMapTraverseWithKey instruction.svRightsOwners $ \svRightsOwnerName info -> do
           svRightsOwner <- create SvRightsOwner with dso; name = svRightsOwnerName; info
           -- Carry over the reward state of the SV node operator to preserve the round it last minted for.
-          svRewardStates <- forA (TextMap.toList info.svNodeAssignments) $ \(svNodeAssignmentId, assignment) -> do
-            state <- case lookup assignment.svNodeName svOperatorRewardStates of
-              None -> fail ("Reward state of SV node operator " <> show assignment.svNodeName <> " is not provided")
-              Some state -> pure state
-            svRewardState <- create SvRightsOwnerRewardState with dso; svRightsOwnerName; svNodeAssignmentId; state
-            pure (svNodeAssignmentId, svRewardState)
-          pure (svRightsOwnerName, (svRightsOwner, TextMap.fromList svRewardStates))
+          svRewardStates <- TSU.textMapTraverseWithKey info.svNodeAssignments $ \svNodeAssignmentId assignment -> do
+            state <- optional (fail ("Reward state of SV node operator " <> show assignment.svNodeName <> " is not provided")) pure $
+              TextMap.lookup assignment.svNodeName svOperatorRewardStates
+            create SvRightsOwnerRewardState with dso; svRightsOwnerName; svNodeAssignmentId; state
+          pure (svRightsOwner, svRewardStates)
         newDsoRules <- create this with
           svs = fmap (\info -> info with svRewardWeight = 0) svs
-          svRightsOwners = Some $ Set.fromList $ map fst svRightsOwners
+          svRightsOwners = Some $ Set.fromList $ TSU.textMapKeys svRightsOwners
         pure DsoRules_ExecuteMigrateToOnLedgerSvRightsOwnersInstructionResult with
           newDsoRules
-          svRightsOwners = TextMap.fromList svRightsOwners
+          svRightsOwners
 
     nonconsuming choice DsoRules_ExpireMigrateToOnLedgerSvRightsOwnersInstruction : DsoRules_ExpireMigrateToOnLedgerSvRightsOwnersInstructionResult
       with
@@ -2222,7 +2218,7 @@ template DsoRules with
         assertWithinDeadline "addSvRightsOwnerInstruction.expiresAt" instruction.expiresAt
         validatedRounds <- validateOpenMiningRoundTriple dso openMiningRoundTriple
         svRightsOwner <- create SvRightsOwner with dso; name = instruction.name; info = instruction.info
-        svRewardStates <- createSvRightsOwnerRewardStates dso instruction.name (map fst $ TextMap.toList instruction.info.svNodeAssignments) (Round $ validatedRounds.latestUsableRound.round.number + 1)
+        svRewardStates <- createSvRightsOwnerRewardStates dso instruction.name instruction.info.svNodeAssignments (Round $ validatedRounds.latestUsableRound.round.number + 1)
         newDsoRules <- create this with
           svRightsOwners = Set.insert instruction.name <$> svRightsOwners
         return DsoRules_ExecuteAddSvRightsOwnerInstructionResult with ..
@@ -2252,7 +2248,7 @@ template DsoRules with
         -- We archive the reward states together with the SV rights owner to avoid having to track
         -- removed SV rights owners just to prevent them from minting the same round twice.
         -- An SV rights owner re-added under the same name starts after the latest usable round, so it cannot mint a round twice.
-        archiveSvRightsOwnerRewardStates dso name (map fst $ TextMap.toList svRightsOwner.info.svNodeAssignments)
+        archiveSvRightsOwnerRewardStates dso name svRightsOwner.info.svNodeAssignments
         newDsoRules <- create this with
           svRightsOwners = Set.delete name <$> svRightsOwners
         return DsoRules_RemoveSvRightsOwnerResult with ..
@@ -2306,11 +2302,11 @@ template DsoRules with
         requireValidSvRightsOwnerInfo info
         svRightsOwner <- create currentSvRightsOwner with info
         let removedAssignments = TextMap.filterWithKey (\svNodeAssignmentId _ -> not $ TextMap.member svNodeAssignmentId info.svNodeAssignments) currentSvRightsOwner.info.svNodeAssignments
-            addedSvNodeAssignmentIds = filter (\svNodeAssignmentId -> not $ TextMap.member svNodeAssignmentId currentSvRightsOwner.info.svNodeAssignments) (map fst $ TextMap.toList info.svNodeAssignments)
-        archiveSvRightsOwnerRewardStates dso instruction.name (map fst $ TextMap.toList removedAssignments)
+            addedAssignments = TextMap.filterWithKey (\svNodeAssignmentId _ -> not $ TextMap.member svNodeAssignmentId currentSvRightsOwner.info.svNodeAssignments) info.svNodeAssignments
+        archiveSvRightsOwnerRewardStates dso instruction.name removedAssignments
         validatedRounds <- validateOpenMiningRoundTriple dso openMiningRoundTriple
-        svRightsOwnerRewardStates <- createSvRightsOwnerRewardStates dso instruction.name addedSvNodeAssignmentIds (Round $ validatedRounds.latestUsableRound.round.number + 1)
-        return DsoRules_ExecuteUpdateSvRightsOwnerInfoInstructionResult with svRightsOwner; svRewardStates = svRightsOwnerRewardStates
+        svRewardStates <- createSvRightsOwnerRewardStates dso instruction.name addedAssignments (Round $ validatedRounds.latestUsableRound.round.number + 1)
+        return DsoRules_ExecuteUpdateSvRightsOwnerInfoInstructionResult with svRightsOwner; svRewardStates
 
     nonconsuming choice DsoRules_ExpireUpdateSvRightsOwnerInfoInstruction : DsoRules_ExpireUpdateSvRightsOwnerInfoInstructionResult
       with
@@ -2429,13 +2425,13 @@ requireMigratableToOnLedgerSvRightsOwners this svRightsOwners = do
   requireNoOnLedgerSvRightsOwners this
   require "There is at least one SV rights owner" (not $ TextMap.null svRightsOwners)
   forA_ svRightsOwners requireValidSvRightsOwnerInfo
+  let assignments = concatMap (TSU.textMapValues . (.svNodeAssignments)) (TSU.textMapValues svRightsOwners)
   require "The total SV reward weight is preserved" $
-    sum (fmap (.svRewardWeight) this.svs) == sum (fmap (sum . fmap (.rewardWeight) . (.svNodeAssignments)) svRightsOwners)
+    sum (fmap (.svRewardWeight) this.svs) == sum (map (.rewardWeight) assignments)
   forA_ svRightsOwners $ requireRewardNodeOperatorExists this
-  let assignments = [assignment | info <- TextMap.toList svRightsOwners, assignment <- TextMap.toList (snd info).svNodeAssignments]
   forA_ this.svs $ \svInfo ->
     require ("The SV reward weight of SV node " <> show svInfo.name <> " is preserved") $
-      svInfo.svRewardWeight == sum [assignment.rewardWeight | (_, assignment) <- assignments, assignment.svNodeName == svInfo.name]
+      svInfo.svRewardWeight == sum [assignment.rewardWeight | assignment <- assignments, assignment.svNodeName == svInfo.name]
 
 pruneAtLeastOne : Ord t => t -> Schedule t a -> Optional (Schedule t a)
 pruneAtLeastOne now schedule =
@@ -2638,10 +2634,10 @@ createSvRewardState dso svName joinedAsOfRound =
       numRoundsCollected = 0
       numCouponsIssued = 0
 
-createSvRightsOwnerRewardStates : Party -> Text -> [Text] -> Round -> Update (TextMap (ContractId SvRightsOwnerRewardState))
-createSvRightsOwnerRewardStates dso svRightsOwnerName svNodeAssignmentIds joinedAsOfRound =
-  fmap TextMap.fromList $ forA svNodeAssignmentIds $ \svNodeAssignmentId -> do
-    svRewardState <- create SvRightsOwnerRewardState with
+createSvRightsOwnerRewardStates : Party -> Text -> TextMap SvNodeAssignment -> Round -> Update (TextMap (ContractId SvRightsOwnerRewardState))
+createSvRightsOwnerRewardStates dso svRightsOwnerName svNodeAssignments joinedAsOfRound =
+  TSU.textMapTraverseWithKey svNodeAssignments $ \svNodeAssignmentId _ ->
+    create SvRightsOwnerRewardState with
       dso
       svRightsOwnerName
       svNodeAssignmentId
@@ -2650,11 +2646,10 @@ createSvRightsOwnerRewardStates dso svRightsOwnerName svNodeAssignmentIds joined
         numRoundsMissed = 0
         numRoundsCollected = 0
         numCouponsIssued = 0
-    pure (svNodeAssignmentId, svRewardState)
 
-archiveSvRightsOwnerRewardStates : Party -> Text -> [Text] -> Update ()
-archiveSvRightsOwnerRewardStates dso svRightsOwnerName svNodeAssignmentIds =
-  forA_ svNodeAssignmentIds $ \svNodeAssignmentId -> do
+archiveSvRightsOwnerRewardStates : Party -> Text -> TextMap SvNodeAssignment -> Update ()
+archiveSvRightsOwnerRewardStates dso svRightsOwnerName svNodeAssignments =
+  forA_ (TSU.textMapKeys svNodeAssignments) $ \svNodeAssignmentId -> do
     (svRewardStateCid, _) <- fetchByKey @SvRightsOwnerRewardState (SvRightsOwnerRewardStateKey with dso; svRightsOwnerName; svNodeAssignmentId)
     -- Fetched via `fetchByKey` above
     potentiallyUnsafeArchive svRewardStateCid

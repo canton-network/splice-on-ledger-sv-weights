@@ -11,6 +11,7 @@ import DA.Map (Map)
 import qualified DA.Map as Map
 import DA.TextMap (TextMap)
 import qualified DA.TextMap as TextMap
+import Splice.TokenStandard.Utils (textMapValues)
 import Splice.Types (ForDso(..))
 import Splice.Util (HasCheckedFetch(..), Patchable(..), patchListAsScalar, patchScalar, require)
 
@@ -82,7 +83,7 @@ data BeneficiaryInfo = BeneficiaryInfo
 svRightsOwnerInfoChecks : [(SvRightsOwnerInfo -> Bool, Text)]
 svRightsOwnerInfoChecks =
   [ (\SvRightsOwnerInfo{..} -> not $ TextMap.null svNodeAssignments, "SV rights owner has at least one SV node assignment")
-  , (\SvRightsOwnerInfo{..} -> unique $ map ((.svNodeName) . snd) $ TextMap.toList svNodeAssignments, "SV rights owner has at most one SV node assignment per SV node")
+  , (\SvRightsOwnerInfo{..} -> unique $ map (.svNodeName) $ textMapValues svNodeAssignments, "SV rights owner has at most one SV node assignment per SV node")
   ] <> map (\(check, message) -> (all check . (.svNodeAssignments), message)) svNodeAssignmentChecks
 
 svNodeAssignmentChecks : [(SvNodeAssignment -> Bool, Text)]
