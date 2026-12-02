@@ -3,17 +3,13 @@
 
 module Splice.Amulet.SvRightsOwner where
 
-import Prelude hiding (all, sum)
-
-import DA.Foldable (forA_, all, sum)
+import DA.Foldable (forA_)
 import DA.List (unique)
-import DA.Map (Map)
 import qualified DA.Map as Map
 import DA.TextMap (TextMap)
 import qualified DA.TextMap as TextMap
 import Splice.TokenStandard.Utils (textMapValues)
-import Splice.Types (ForDso(..))
-import Splice.Util (HasCheckedFetch(..), Patchable(..), patchListAsScalar, patchScalar, require)
+import Splice.Util (Patchable(..), patchListAsScalar, patchScalar, require)
 
 data SvRightsOwnerKey = SvRightsOwnerKey with
     dso : Party
@@ -84,7 +80,7 @@ svRightsOwnerInfoChecks : [(SvRightsOwnerInfo -> Bool, Text)]
 svRightsOwnerInfoChecks =
   [ (\SvRightsOwnerInfo{..} -> not $ TextMap.null svNodeAssignments, "SV rights owner has at least one SV node assignment")
   , (\SvRightsOwnerInfo{..} -> unique $ map (.svNodeName) $ textMapValues svNodeAssignments, "SV rights owner has at most one SV node assignment per SV node")
-  ] <> map (\(check, message) -> (all check . (.svNodeAssignments), message)) svNodeAssignmentChecks
+  ] <> map (\(check, message) -> (all check . textMapValues . (.svNodeAssignments), message)) svNodeAssignmentChecks
 
 svNodeAssignmentChecks : [(SvNodeAssignment -> Bool, Text)]
 svNodeAssignmentChecks =
@@ -110,7 +106,7 @@ requireValidSvRightsOwnerInfo info =
 
 -- | The absolute reward weight for each party that receives rewards in the context of this SV node assignment,
 -- including the escrowed weights for the escrow beneficiaries. Parties with a zero weight, e.g., due to rounding down, are left out.
-svRewardCouponWeights : SvNodeAssignment -> Map Party Int
+svRewardCouponWeights : SvNodeAssignment -> Map.Map Party Int
 svRewardCouponWeights assignment@SvNodeAssignment{..} =
   Map.filter (> 0) $ Map.fromListWithR (+) $ (defaultBeneficiary, remainingWeight) :: beneficiaryWeights <> escrowWeights
   where
@@ -122,9 +118,6 @@ svRewardCouponWeights assignment@SvNodeAssignment{..} =
 
 -- instances
 ------------
-
-instance HasCheckedFetch SvRightsOwner ForDso where
-  contractGroupId SvRightsOwner{dso} = ForDso with dso
 
 instance Patchable SvRightsOwnerInfo where
   patch new base current = SvRightsOwnerInfo

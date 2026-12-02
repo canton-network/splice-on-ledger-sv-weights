@@ -1650,15 +1650,12 @@ template DsoRules with
         require "There is at least one SV rights owner to mint for" (not $ TextMap.null svRightsOwnerRewardInputs)
         outputs <- TSU.textMapTraverseWithKey svRightsOwnerRewardInputs $ \svRightsOwnerName (svRightsOwnerCid, rewardStateCid) -> do
           let forSv = ForSv with dso; svName = svRightsOwnerName
-          svRightsOwner <- fetchChecked forSv svRightsOwnerCid
-          let info = svRightsOwner.info
-          rewardState <- fetchAndArchive forSv rewardStateCid
-          let svNodeAssignmentId = rewardState.svNodeAssignmentId
+          SvRightsOwner{info} <- fetchChecked forSv svRightsOwnerCid
+          rewardState@SvRightsOwnerRewardState{svNodeAssignmentId, state} <- fetchAndArchive forSv rewardStateCid
           assignment <- optional (fail ("SV node assignment " <> show svNodeAssignmentId <> " of SV rights owner " <> show svRightsOwnerName <> " does not exist")) pure $
             TextMap.lookup svNodeAssignmentId info.svNodeAssignments
           require ("SV node assignment " <> show svNodeAssignmentId <> " of SV rights owner " <> show svRightsOwnerName <> " mints through SV node " <> show svOperatorInfo.name) $
             assignment.svNodeName == svOperatorInfo.name
-          let state = rewardState.state
           require
             ("Round " <> show openRound.round <> " is greater than the last round a reward has been received for " <> show state.lastRoundCollected)
             (state.lastRoundCollected < openRound.round)
@@ -1974,7 +1971,7 @@ template DsoRules with
         forA_ (TextMap.toList offboardedSvRewardStateCids) $ \(svName, rewardStateCid) -> do
           require ("Leftover SvRewardState of offboarded SV " <> show svName <> " must belong to an SV in offboardedSvs") $
             any (\info -> info.name == svName) (Map.values offboardedSvs)
-          void $ fetchAndArchive (ForSv with dso; svName) rewardStateCid
+          fetchAndArchive (ForSv with dso; svName) rewardStateCid
         pure DsoRules_PurgeStaleSvRewardStatesResult
 
     -- __Deprecated__ AmuletConfigSchedule futureValues is not used anymore.
@@ -2152,7 +2149,7 @@ template DsoRules with
         assertWithinDeadline "migrateToOnLedgerSvRightsOwnersInstruction.expiresAt" instruction.expiresAt
         requireMigratableToOnLedgerSvRightsOwners this instruction.svRightsOwners
         require "Reward states are provided for exactly the SV node operators" $
-          Set.fromList (TSU.textMapKeys svOperatorRewardStateCids) == getSvOperatorNames this
+          Set.fromList (TSU.textMapKeys svOperatorRewardStateCids) == Set.fromList (map (.name) (Map.values svs))
         svOperatorRewardStates <- TSU.textMapTraverseWithKey svOperatorRewardStateCids $ \svName rewardStateCid ->
           (.state) <$> fetchAndArchive (ForSv with dso; svName) rewardStateCid
         svRightsOwners <- TSU.textMapTraverseWithKey instruction.svRightsOwners $ \svRightsOwnerName info -> do
@@ -2367,22 +2364,16 @@ template DsoRules with
         return DsoRules_UpdateSvRightsOwnerPartyResult with svRightsOwner
 
 
-getSvOperatorNames : DsoRules -> Set.Set Text
-getSvOperatorNames DsoRules{..} = Set.fromList $ map (.name) $ Map.values svs
-
 getSvRightsOwners : DsoRules -> Set.Set Text
 getSvRightsOwners DsoRules{..} = fromOptional Set.empty svRightsOwners
 
-onLedgerSvRightsOwners : DsoRules -> Bool
-onLedgerSvRightsOwners = isSome . (.svRightsOwners)
-
 requireOnLedgerSvRightsOwners : DsoRules -> Update ()
 requireOnLedgerSvRightsOwners this =
-  require "svRightsOwners are tracked on-ledger" (onLedgerSvRightsOwners this)
+  require "svRightsOwners are tracked on-ledger" (isSome this.svRightsOwners)
 
 requireNoOnLedgerSvRightsOwners : DsoRules -> Update ()
 requireNoOnLedgerSvRightsOwners this =
-  require "svRightsOwners are not tracked on-ledger" (not $ onLedgerSvRightsOwners this)
+  require "svRightsOwners are not tracked on-ledger" (isNone this.svRightsOwners)
 
 requireSvRightsOwnerExists : DsoRules -> Text -> Update ()
 requireSvRightsOwnerExists this name =

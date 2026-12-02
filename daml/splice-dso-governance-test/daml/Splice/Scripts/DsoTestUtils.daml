@@ -9,7 +9,7 @@ import DA.Assert
 import DA.Foldable (forA_)
 import DA.List
 import qualified DA.Map as Map
-import DA.Optional (fromOptional)
+import DA.Optional (fromOptional, isSome)
 import qualified DA.Set as Set
 import qualified DA.Text as T
 import qualified DA.TextMap as TextMap
@@ -492,7 +492,7 @@ checkSvRewardStates app = do
   -- SV rights owners have their own reward states once weights are tracked on-ledger, and the leftover
   -- reward states of SVs offboarded before the migration are purged.
   let expectedNames =
-        if onLedgerSvRightsOwners dsoRules
+        if isSome dsoRules.svRightsOwners
           then Set.empty
           else Set.fromList $ map (.name) (Map.values dsoRules.svs) <> map (.name) (Map.values dsoRules.offboardedSvs)
   forA_ (Set.toList expectedNames) $ \name ->
@@ -501,7 +501,7 @@ checkSvRewardStates app = do
   Set.fromList [state.svName | (_, state) <- rewardStates] === expectedNames
   require "No duplicate SvRewardState contracts" $
     length rewardStates == Set.size expectedNames
-  when (onLedgerSvRightsOwners dsoRules) $ checkSvRightsOwnerRewardStates app dsoRules
+  when (isSome dsoRules.svRightsOwners) $ checkSvRightsOwnerRewardStates app dsoRules
 
 -- | Check that there's exactly one SvRightsOwner per name in the DsoRules and exactly one
 -- SvRightsOwnerRewardState per SV node assignment of these SV rights owners, each on the SV node of a current or offboarded SV node operator.

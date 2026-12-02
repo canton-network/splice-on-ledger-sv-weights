@@ -91,15 +91,14 @@ template DsoBootstrap with
               newSvRewardWeight = sv1RewardWeight
         case sv1RightsOwnerName of
           Some rightsOwnerName -> do
-            let assignment = SvNodeAssignment with
+            let info = SvRightsOwnerInfo with
+                  rightsOwnerParty = sv1Party
+                  svNodeAssignments = TextMap.singleton "assignment-1" SvNodeAssignment with
                     svNodeName = sv1Name
                     rewardWeight = sv1RewardWeight
                     escrowBeneficiaries = []
                     beneficiaries = []
                     defaultBeneficiary = sv1Party
-                info = SvRightsOwnerInfo with
-                    rightsOwnerParty = sv1Party
-                    svNodeAssignments = TextMap.singleton "assignment-1" assignment
             create SvRightsOwner with dso; name = rightsOwnerName; info
             void $ createSvRightsOwnerRewardStates dso rightsOwnerName info.svNodeAssignments (Round (sv1SvInfo.joinedAsOfRound.number - 1))
           None -> createPerSvContracts dsoRules addSvChoiceArgs
