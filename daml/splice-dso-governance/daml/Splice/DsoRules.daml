@@ -2236,9 +2236,7 @@ template DsoRules with
       do
         requireOnLedgerSvRightsOwners this
         requireRemovableSvRightsOwner this name
-        (svRightsOwnerCid, svRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name)
-        -- Fetched via `fetchByKey` above
-        potentiallyUnsafeArchive svRightsOwnerCid
+        svRightsOwner <- fetchAndArchiveByKey @SvRightsOwner (SvRightsOwnerKey with dso; name)
         -- We archive the reward states together with the SV rights owner to avoid having to track
         -- removed SV rights owners just to prevent them from minting the same round twice.
         -- An SV rights owner re-added under the same name starts after the latest usable round, so it cannot mint a round twice.
@@ -2287,9 +2285,7 @@ template DsoRules with
         instruction <- fetchAndArchive (ForDso with dso) instructionCid
         requireSvRightsOwnerExists this instruction.name
         assertWithinDeadline "updateSvRightsOwnerInfoInstruction.expiresAt" instruction.expiresAt
-        (svRightsOwnerCid, currentSvRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name = instruction.name)
-        -- Fetched via `fetchByKey` above
-        potentiallyUnsafeArchive svRightsOwnerCid
+        currentSvRightsOwner <- fetchAndArchiveByKey @SvRightsOwner (SvRightsOwnerKey with dso; name = instruction.name)
         let info = patch instruction.newInfo instruction.baseInfo currentSvRightsOwner.info
         requireSameBeneficiaries currentSvRightsOwner.info info
         requireRewardNodeOperatorExists this info
@@ -2330,9 +2326,7 @@ template DsoRules with
       do
         requireOnLedgerSvRightsOwners this
         requireSvRightsOwnerExists this name
-        (svRightsOwnerCid, currentSvRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name)
-        -- Fetched via `fetchByKey` above
-        potentiallyUnsafeArchive svRightsOwnerCid
+        currentSvRightsOwner <- fetchAndArchiveByKey @SvRightsOwner (SvRightsOwnerKey with dso; name)
         require "Beneficiaries are set by the SV rights owner itself" $
           currentSvRightsOwner.info.rightsOwnerParty == rightsOwnerParty
         let withoutBeneficiaries info = info with svNodeAssignments = fmap (\assignment -> assignment with beneficiaries = []; defaultBeneficiary = dso) info.svNodeAssignments
@@ -2353,9 +2347,7 @@ template DsoRules with
       do
         requireOnLedgerSvRightsOwners this
         requireSvRightsOwnerExists this name
-        (svRightsOwnerCid, currentSvRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name)
-        -- Fetched via `fetchByKey` above
-        potentiallyUnsafeArchive svRightsOwnerCid
+        currentSvRightsOwner <- fetchAndArchiveByKey @SvRightsOwner (SvRightsOwnerKey with dso; name)
         require "The party is rotated by the SV rights owner itself" $
           currentSvRightsOwner.info.rightsOwnerParty == currentRightsOwnerParty
         let info = currentSvRightsOwner.info with rightsOwnerParty = newRightsOwnerParty
@@ -2634,10 +2626,15 @@ createSvRightsOwnerRewardStates dso svRightsOwnerName svNodeAssignments lastRoun
 
 archiveSvRightsOwnerRewardStates : Party -> Text -> TextMap SvNodeAssignment -> Update ()
 archiveSvRightsOwnerRewardStates dso svRightsOwnerName svNodeAssignments =
-  forA_ (TSU.textMapKeys svNodeAssignments) $ \svNodeAssignmentId -> do
-    (svRewardStateCid, _) <- fetchByKey @SvRightsOwnerRewardState (SvRightsOwnerRewardStateKey with dso; svRightsOwnerName; svNodeAssignmentId)
-    -- Fetched via `fetchByKey` above
-    potentiallyUnsafeArchive svRewardStateCid
+  forA_ (TSU.textMapKeys svNodeAssignments) $ \svNodeAssignmentId ->
+    fetchAndArchiveByKey @SvRightsOwnerRewardState (SvRightsOwnerRewardStateKey with dso; svRightsOwnerName; svNodeAssignmentId)
+
+fetchAndArchiveByKey : forall t k. (TemplateKey t k, HasArchive t) => k -> Update t
+fetchAndArchiveByKey key = do
+  (cid, contract) <- fetchByKey @t key
+  -- Fetched via `fetchByKey` above
+  potentiallyUnsafeArchive cid
+  pure contract
 
 createPerSvPartyContracts : Party -> Party -> Text -> SynchronizerNodeConfigMap -> Optional Decimal -> RelTime -> Update ()
 createPerSvPartyContracts dso newSvParty newSvName synchronizerNodes amuletPrice voteCooldownTime = do
