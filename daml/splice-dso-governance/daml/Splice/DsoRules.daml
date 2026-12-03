@@ -166,8 +166,7 @@ data AnsEntryContext_ActionRequiringConfirmation
 data SvInfo = SvInfo with
     name : Text -- ^ Human-readable name; must be unique.
     joinedAsOfRound : Round -- ^ Round in which the SV joined
-    svRewardWeight : Int
-      -- ^ Weight of the SV in the SV reward distribution.
+    svRewardWeight : Int -- ^ Weight of the SV in the SV reward distribution.
       -- Deprecated in favor of `SvNodeAssignment.rewardWeight`.
       -- This field `SvInfo.svRewardWeight` is required to be zero
       -- once SV rights owners are tracked on-ledger, as SV node operators do not earn rewards
@@ -733,12 +732,11 @@ template DsoRules with
     isDevNet : Bool
     svRightsOwners : Optional (Set Text) -- ^ The current SV rights owners.
   where
-    ensure and
-      [ config.numUnclaimedRewardsThreshold > 0
+    ensure
+      config.numUnclaimedRewardsThreshold > 0
       -- There must be at least one SV rights owner if we are using on-ledger SV rights owners.
-      , optional True ((>= 1) . Set.size) svRightsOwners
-      , not (onLedgerSvRightsOwners this) || all ((== 0) . (.svRewardWeight)) svs
-      ]
+      && optional True ((>= 1) . Set.size) svRightsOwners
+      && (isNone svRightsOwners || all ((== 0) . (.svRewardWeight)) svs)
 
     -- NOTE: the svs are not direct signatories as that would not give us the right fault-tolerance wrt
     -- validating choices on this contract. Instead, the svs are indirect signatories by being
@@ -1420,7 +1418,7 @@ template DsoRules with
         newParticipantId : Text
         newSvRewardWeight : Int
           -- ^ Legacy SV operator reward weight. Must be zero for onboarding to complete after
-          -- SV right migration.
+          -- SV rights owners migration.
         reason : Text
       controller dso
       do
@@ -1719,15 +1717,12 @@ template DsoRules with
         require "There is at least one SV rights owner to mint for" (not $ TextMap.null svRightsOwnerRewardInputs)
         outputs <- TSU.textMapTraverseWithKey svRightsOwnerRewardInputs $ \svRightsOwnerName (svRightsOwnerCid, rewardStateCid) -> do
           let forSv = ForSv with dso; svName = svRightsOwnerName
-          svRightsOwner <- fetchChecked forSv svRightsOwnerCid
-          let info = svRightsOwner.info
-          rewardState <- fetchAndArchive forSv rewardStateCid
-          let svNodeAssignmentId = rewardState.svNodeAssignmentId
+          SvRightsOwner{info} <- fetchChecked forSv svRightsOwnerCid
+          rewardState@SvRightsOwnerRewardState{svNodeAssignmentId, state} <- fetchAndArchive forSv rewardStateCid
           assignment <- optional (fail ("SV node assignment " <> show svNodeAssignmentId <> " of SV rights owner " <> show svRightsOwnerName <> " does not exist")) pure $
             TextMap.lookup svNodeAssignmentId info.svNodeAssignments
           require ("SV node assignment " <> show svNodeAssignmentId <> " of SV rights owner " <> show svRightsOwnerName <> " mints through SV node " <> show svOperatorInfo.name) $
             assignment.svNodeName == svOperatorInfo.name
-          let state = rewardState.state
           require
             ("Round " <> show openRound.round <> " is greater than the last round a reward has been received for " <> show state.lastRoundCollected)
             (state.lastRoundCollected < openRound.round)
@@ -2043,7 +2038,7 @@ template DsoRules with
         forA_ (TextMap.toList offboardedSvRewardStateCids) $ \(svName, rewardStateCid) -> do
           require ("Leftover SvRewardState of offboarded SV " <> show svName <> " must belong to an SV in offboardedSvs") $
             any (\info -> info.name == svName) (Map.values offboardedSvs)
-          void $ fetchAndArchive (ForSv with dso; svName) rewardStateCid
+          fetchAndArchive (ForSv with dso; svName) rewardStateCid
         pure DsoRules_PurgeStaleSvRewardStatesResult
 
     -- __Deprecated__ AmuletConfigSchedule futureValues is not used anymore.

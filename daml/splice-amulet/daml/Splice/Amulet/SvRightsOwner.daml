@@ -12,8 +12,7 @@ import qualified DA.Map as Map
 import DA.TextMap (TextMap)
 import qualified DA.TextMap as TextMap
 import Splice.TokenStandard.Utils (textMapValues)
-import Splice.Types (ForDso(..))
-import Splice.Util (HasCheckedFetch(..), Patchable(..), patchListAsScalar, patchScalar, require)
+import Splice.Util (Patchable(..), patchListAsScalar, patchScalar, require)
 
 data SvRightsOwnerKey = SvRightsOwnerKey with
     dso : Party
@@ -122,9 +121,6 @@ svRewardCouponWeights assignment@SvNodeAssignment{..} =
 
 -- instances
 ------------
-
-instance HasCheckedFetch SvRightsOwner ForDso where
-  contractGroupId SvRightsOwner{dso} = ForDso with dso
 
 instance Patchable SvRightsOwnerInfo where
   patch new base current = SvRightsOwnerInfo
