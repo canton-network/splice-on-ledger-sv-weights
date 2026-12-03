@@ -1717,15 +1717,14 @@ template DsoRules with
         require "OpenRound is open" (openRound.opensAt <= now)
 
         require "There is at least one SV rights owner to mint for" (not $ TextMap.null svRightsOwnerRewardInputs)
-        outputs <- forA (TextMap.toList svRightsOwnerRewardInputs) $ \(svRightsOwnerName, (svRightsOwnerCid, rewardStateCid)) -> do
+        outputs <- TSU.textMapTraverseWithKey svRightsOwnerRewardInputs $ \svRightsOwnerName (svRightsOwnerCid, rewardStateCid) -> do
           let forSv = ForSv with dso; svName = svRightsOwnerName
           svRightsOwner <- fetchChecked forSv svRightsOwnerCid
           let info = svRightsOwner.info
           rewardState <- fetchAndArchive forSv rewardStateCid
           let svNodeAssignmentId = rewardState.svNodeAssignmentId
-          assignment <- case TextMap.lookup svNodeAssignmentId info.svNodeAssignments of
-            Some assignment -> pure assignment
-            None -> fail ("SV node assignment " <> show svNodeAssignmentId <> " of SV rights owner " <> show svRightsOwnerName <> " does not exist")
+          assignment <- optional (fail ("SV node assignment " <> show svNodeAssignmentId <> " of SV rights owner " <> show svRightsOwnerName <> " does not exist")) pure $
+            TextMap.lookup svNodeAssignmentId info.svNodeAssignments
           require ("SV node assignment " <> show svNodeAssignmentId <> " of SV rights owner " <> show svRightsOwnerName <> " mints through SV node " <> show svOperatorInfo.name) $
             assignment.svNodeName == svOperatorInfo.name
           let state = rewardState.state
@@ -1752,11 +1751,11 @@ template DsoRules with
               svRightsOwnerName = Some svRightsOwnerName
             pure (beneficiary, couponCid)
 
-          pure (svRightsOwnerName, newRewardStateCid, Map.fromList couponCids)
+          pure (newRewardStateCid, Map.fromList couponCids)
 
         return DsoRules_ReceiveSvRewardCouponV2Result with
-          svRewardStates = TextMap.fromList [(svRightsOwnerName, stateCid) | (svRightsOwnerName, stateCid, _) <- outputs]
-          svRewardCoupons = TextMap.fromList [(svRightsOwnerName, coupons) | (svRightsOwnerName, _, coupons) <- outputs]
+          svRewardStates = fmap fst outputs
+          svRewardCoupons = fmap snd outputs
 
     -- Batch expiry of unclaimed rewards for a specific claimed round
     -----------------------------------------------------------------
@@ -2586,13 +2585,13 @@ requireMigratableToOnLedgerSvRightsOwners this svRightsOwners = do
   requireNoOnLedgerSvRightsOwners this
   require "There is at least one SV rights owner" (not $ TextMap.null svRightsOwners)
   forA_ svRightsOwners requireValidSvRightsOwnerInfo
+  let assignments = concatMap (TSU.textMapValues . (.svNodeAssignments)) (TSU.textMapValues svRightsOwners)
   require "The total SV reward weight is preserved" $
-    sum (fmap (.svRewardWeight) this.svs) == sum (fmap (sum . fmap (.rewardWeight) . (.svNodeAssignments)) svRightsOwners)
+    sum (fmap (.svRewardWeight) this.svs) == sum (map (.rewardWeight) assignments)
   forA_ svRightsOwners $ requireRewardNodeOperatorExists this
-  let assignments = [assignment | info <- TextMap.toList svRightsOwners, assignment <- TextMap.toList (snd info).svNodeAssignments]
   forA_ this.svs $ \svInfo ->
     require ("The SV reward weight of SV node " <> show svInfo.name <> " is preserved") $
-      svInfo.svRewardWeight == sum [assignment.rewardWeight | (_, assignment) <- assignments, assignment.svNodeName == svInfo.name]
+      svInfo.svRewardWeight == sum [assignment.rewardWeight | assignment <- assignments, assignment.svNodeName == svInfo.name]
 
 pruneAtLeastOne : Ord t => t -> Schedule t a -> Optional (Schedule t a)
 pruneAtLeastOne now schedule =
