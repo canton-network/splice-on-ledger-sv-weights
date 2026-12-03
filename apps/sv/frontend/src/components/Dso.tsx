@@ -5,21 +5,18 @@ import React from 'react';
 import 'react-json-pretty/themes/monikai.css';
 
 import { useDsoInfos } from '../contexts/SvContext';
-import { useCometBftDebug } from '../hooks/useCometBftDebug';
 import { useMediatorStatus } from '../hooks/useMediatorStatus';
 import { useSequencerStatus } from '../hooks/useSequencerStatus';
-import { useSvConfig } from '../utils';
+import { useOperatorConfig } from '../utils';
 
 const WithProvider: React.FC = () => {
   const dsoInfoQuery = useDsoInfos();
-  const cometBftNodeDebugQuery = useCometBftDebug();
   const sequencerStatusQuery = useSequencerStatus();
   const mediatorStatusQuery = useMediatorStatus();
   return (
     <DsoViewPrettyJSON
       dsoInfoQuery={dsoInfoQuery}
       svInfoQuery={dsoInfoQuery}
-      cometBftNodeDebugQuery={cometBftNodeDebugQuery}
       sequencerStatusQuery={sequencerStatusQuery}
       mediatorStatusQuery={mediatorStatusQuery}
     />
@@ -27,7 +24,7 @@ const WithProvider: React.FC = () => {
 };
 
 const DsoWithContexts: React.FC = () => {
-  const config = useSvConfig();
+  const config = useOperatorConfig();
   return (
     <SvClientProvider url={config.services.sv.url}>
       <WithProvider />

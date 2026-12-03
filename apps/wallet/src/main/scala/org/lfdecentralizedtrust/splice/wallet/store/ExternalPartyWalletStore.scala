@@ -3,6 +3,7 @@
 
 package org.lfdecentralizedtrust.splice.wallet.store
 
+import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.tracing.TraceContext
 
 import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.{
@@ -135,6 +136,7 @@ object ExternalPartyWalletStore {
       loggerFactory: NamedLoggerFactory,
       retryProvider: RetryProvider,
       migrationId: Long,
+      synchronizerId: SynchronizerId,
       participantId: ParticipantId,
       ingestionConfig: IngestionConfig,
       defaultLimit: Limit,
@@ -150,6 +152,7 @@ object ExternalPartyWalletStore {
       loggerFactory,
       retryProvider,
       migrationId,
+      synchronizerId,
       participantId,
       ingestionConfig,
       defaultLimit,
@@ -192,15 +195,10 @@ object ExternalPartyWalletStore {
         }(co =>
           ExternalPartyWalletAcsStoreRowData(co, rewardCouponRound = Some(co.payload.round.number))
         ),
-        mkFilter(RewardCouponV2.COMPANION)(
-          co =>
-            co.payload.dso == dso &&
-              (co.payload.provider == externalParty ||
-                co.payload.beneficiary == java.util.Optional.of(externalParty)),
-          versionGuard = { case (pkgVersionSupport, now) =>
-            (tc) =>
-              pkgVersionSupport.supportsTrafficBasedAppRewards(Seq(key.externalParty), now)(tc)
-          },
+        mkFilter(RewardCouponV2.COMPANION)(co =>
+          co.payload.dso == dso &&
+            (co.payload.provider == externalParty ||
+              co.payload.beneficiary == java.util.Optional.of(externalParty))
         )(co =>
           ExternalPartyWalletAcsStoreRowData(
             co,

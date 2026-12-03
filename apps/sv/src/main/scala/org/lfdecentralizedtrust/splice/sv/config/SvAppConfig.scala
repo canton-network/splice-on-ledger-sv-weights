@@ -13,6 +13,7 @@ import com.digitalasset.canton.admin.api.client.data.{
   SubmissionRequestAmplification,
   SubscriptionLivenessLimits,
   AcsCommitmentLimits,
+  BftOrdererLimits,
   SynchronizerLimits,
   TopologyLimits,
   TransactionProtocolLimits,
@@ -47,6 +48,7 @@ import org.lfdecentralizedtrust.splice.config.{
   SpliceBackendConfig,
   SpliceInstanceNamesConfig,
   SpliceParametersConfig,
+  SpliceNodeBatchingConfig,
   SplicePostgresConfig,
 }
 import org.lfdecentralizedtrust.splice.environment.{
@@ -134,9 +136,7 @@ object SvOnboardingConfig {
       // dry-run) via a config transform in ConfigTransforms.defaults().
       initialRewardConfig: Option[InitialRewardConfig] = Some(InitialRewardConfig()),
       initialSvOperationsSwitchOverTimes: Option[Map[String, CantonTimestamp]] = Some(
-        Map(
-          SwitchOverTimes.NoFeaturedAppChoiceContext -> CantonTimestamp.MinValue
-        )
+        SwitchOverTimes.defaultSvOperationsSwitchOverTimes
       ),
       initialProtocolVersion: ProtocolVersion = ProtocolVersion.v37,
       initialGovernanceLockConfig: Option[InitialGovernanceLockConfig] = None,
@@ -271,6 +271,9 @@ final case class InitialRewardConfig(
     batchSize: Long = 100,
     rewardCouponTimeToLiveMicros: Long = 36L * 60 * 60 * 1000000, // 36 hours
     appRewardCouponThreshold: BigDecimal = BigDecimal("0.5"),
+    extraFeaturedAssetActivityWeight: Option[BigDecimal] = None,
+    maxExtraFeaturedAssetActivityWeightPerAsset: Option[BigDecimal] = None,
+    dsoAppActivityWeight: Option[BigDecimal] = None,
 ) {
   def toRewardConfig: splice.amuletconfig.RewardConfig = {
     def parseVersion(s: String): splice.amuletconfig.RewardVersion = s match {
@@ -280,6 +283,8 @@ final case class InitialRewardConfig(
         splice.amuletconfig.RewardVersion.REWARDVERSION_TRAFFICBASEDAPPREWARDS
       case other => throw new IllegalArgumentException(s"Unknown RewardVersion: $other")
     }
+    def opt(v: Option[BigDecimal]): java.util.Optional[java.math.BigDecimal] =
+      v.map(_.bigDecimal).toJava
     new splice.amuletconfig.RewardConfig(
       parseVersion(mintingVersion),
       dryRunVersion
@@ -290,10 +295,9 @@ final case class InitialRewardConfig(
         rewardCouponTimeToLiveMicros
       ),
       appRewardCouponThreshold.bigDecimal,
-      // TODO(#7837): allow setting these fields
-      java.util.Optional.empty(),
-      java.util.Optional.empty(),
-      java.util.Optional.empty(),
+      opt(extraFeaturedAssetActivityWeight),
+      opt(maxExtraFeaturedAssetActivityWeightPerAsset),
+      opt(dsoAppActivityWeight),
     )
   }
 }
@@ -459,7 +463,8 @@ case class SvAppBackendConfig(
     onLedgerStatusReportInterval: NonNegativeFiniteDuration =
       NonNegativeFiniteDuration.ofMinutes(2),
     lsuSequencingTestInterval: NonNegativeFiniteDuration = NonNegativeFiniteDuration.ofSeconds(30),
-    parameters: SpliceParametersConfig = SpliceParametersConfig(batching = BatchingConfig()),
+    parameters: SpliceParametersConfig =
+      SpliceParametersConfig(batching = SpliceNodeBatchingConfig()),
     extraBeneficiaries: Seq[BeneficiaryConfig] = Seq.empty,
     enableOnboardingParticipantPromotionDelay: Boolean = true,
     onboardingPollingInterval: Option[NonNegativeFiniteDuration],
@@ -541,6 +546,7 @@ case class SvAppBackendConfig(
     unclaimedDevelopmentFundCouponsThreshold: Int = 10,
     svAcsStoreDescriptorUserVersion: Option[Long] = None,
     dsoAcsStoreDescriptorUserVersion: Option[Long] = None,
+    unavailablePartiesStoreDescriptorUserVersion: Option[Long] = None,
     // TODO(#3897) Consider removing this once we're confident in this approach.
     // Safety option in case setting the observers ends up causing issues e.g. overloading validators that now receive larger transactions.
     convertFeaturedAppActivityMarkerObservers: Boolean = true,
@@ -555,6 +561,8 @@ case class SvAppBackendConfig(
       PackageVettingLookupService.CacheConfig(),
     useInternalSequencerApi: Boolean = false,
     ignoredAmuletVersions: Set[String] = Set.empty,
+    // Safety list of parties that must never be marked as unavailable by the automation
+    protectedPartyIds: Set[PartyId] = Set.empty,
     // Capped exponential backoff used by the persisted unavailable parties store
     // (used when `enablePersistedUnavailableParties` is set)
     unavailablePartiesBackoffParameters: UnavailablePartiesBackoffParameters =
@@ -566,6 +574,7 @@ case class SvAppBackendConfig(
     // from running concurrently against the same database.  Only disable for migration scenarios
     // where intentional overlap is required.
     instanceLockEnabled: Boolean = true,
+    onboardingSnapshots: SvOnboardingSnapshotsConfig,
 ) extends SpliceBackendConfig {
 
   def allIgnoredAmuletVersions: Set[String] =
@@ -611,26 +620,6 @@ object SvAppBackendConfig {
 
 }
 
-case class SvCometBftConfig(
-    enabled: Boolean = false,
-    connectionUri: String = "",
-    // `None` means that we will be abusing the SV participant for generating and storing that key
-    // (which doesn't work if the participant uses an external KMS).
-    governanceKey: Option[CometBftGovernanceKey] = None,
-)
-
-case class CometBftGovernanceKey(
-    // both base64 encoded
-    publicKey: String,
-    privateKey: String,
-)
-object CometBftGovernanceKey {
-  def hideConfidential(config: CometBftGovernanceKey): CometBftGovernanceKey = {
-    val hidden = "****"
-    config.copy(privateKey = hidden)
-  }
-}
-
 // Removes unnecessary data from the Sequencer that is earlier than the configured retention period
 final case class SequencerPruningConfig(
     // this defines how frequent the prune command is being called to the sequencer
@@ -658,7 +647,6 @@ final case class SvSequencerConfig(
     // TODO (#845): consider reading config value from participant instead of configuring here
     sequencerAvailabilityDelay: NonNegativeFiniteDuration = NonNegativeFiniteDuration.ofSeconds(60),
     pruning: Option[SequencerPruningConfig] = None,
-    isCantonBftSequencer: Boolean = false,
     cantonBftPruning: Option[PruningConfig] = Some(
       PruningConfig(
         cron = "0 /10 * * * ?", // Run every 10min,
@@ -705,12 +693,10 @@ final case class SvScanConfig(
 final case class SvSynchronizerNodeConfig(
     sequencer: SvSequencerConfig,
     mediator: SvMediatorConfig,
-    cometBftConfig: Option[SvCometBftConfig] = None,
     serial: Option[NonNegativeInt],
     // We want to be able to override this for simtime tests
     topologyChangeDelayDuration: NonNegativeFiniteDuration =
       NonNegativeFiniteDuration.ofMillis(250),
-    // TODO(##7162) Set sensible defaults here once Canton comes up with some magic numbers.
     synchronizerLimits: Option[SynchronizerLimits] = Some(
       SvSynchronizerNodeConfig.defaultSynchronizerLimits
     ),
@@ -733,9 +719,15 @@ object SvSynchronizerNodeConfig {
       maxTransactionTreeDepth = PositiveInt.MaxValue,
       maxSignaturesPerEnvelope = TransactionProtocolLimits.default.maxSignaturesPerEnvelope,
       maxQuorumSize = TransactionProtocolLimits.default.maxQuorumSize,
+      maxViewsPerMessage = TransactionProtocolLimits.default.maxViewsPerMessage,
+      maxContractsPerView = TransactionProtocolLimits.default.maxContractsPerView,
+      maxExternalCallResultsPerView =
+        TransactionProtocolLimits.default.maxExternalCallResultsPerView,
     ),
     topologyLimits = TopologyLimits.default,
     acsCommitmentLimits = AcsCommitmentLimits.default,
+    bftOrdererLimits = BftOrdererLimits.default,
+    maxSequencersPerSynchronizer = SynchronizerLimits.default.maxSequencersPerSynchronizer,
   )
 }
 
@@ -778,6 +770,15 @@ final case class RangeConfig(
 
 final case class UnavailablePartiesBackoffParameters(
     baseIgnoreDuration: NonNegativeFiniteDuration = NonNegativeFiniteDuration.ofMinutes(10),
+    // random jitter in [0, baseIgnoreDurationJitter) added to the base duration of newly ignored parties
+    baseIgnoreDurationJitter: NonNegativeFiniteDuration = NonNegativeFiniteDuration.ofMinutes(2),
     // 24h: 100k parties with 1 task each leads to 100k / (24*3600s) = 1.15 tasks/s
     maxIgnoreDuration: NonNegativeFiniteDuration = NonNegativeFiniteDuration.ofHours(24),
+)
+
+final case class SvOnboardingSnapshotsConfig(
+    directory: Path,
+    retention: PositiveFiniteDuration = PositiveFiniteDuration.ofHours(24),
+    parallelism: PositiveInt = PositiveInt.one,
+    queueSize: PositiveInt = PositiveInt.tryCreate(4),
 )

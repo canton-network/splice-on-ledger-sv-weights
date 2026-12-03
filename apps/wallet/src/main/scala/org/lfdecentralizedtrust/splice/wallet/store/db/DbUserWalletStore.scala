@@ -3,6 +3,7 @@
 
 package org.lfdecentralizedtrust.splice.wallet.store.db
 
+import com.digitalasset.canton.topology.SynchronizerId
 import scala.concurrent.Future
 
 import org.lfdecentralizedtrust.splice.store.db.DbMultiDomainAcsStore
@@ -90,6 +91,7 @@ object DbUserWalletStore {
       loggerFactory: NamedLoggerFactory,
       retryProvider: RetryProvider,
       domainMigrationId: Long,
+      synchronizerId: SynchronizerId,
       participantId: ParticipantId,
       ingestionConfig: IngestionConfig,
       defaultLimit: Limit,
@@ -112,6 +114,7 @@ object DbUserWalletStore {
           loggerFactory = loggerFactory,
           retryProvider = retryProvider,
           domainMigrationId = domainMigrationId,
+          synchronizerId = synchronizerId,
           participantId = participantId,
           ingestionConfig = ingestionConfig,
           storeIds,
@@ -167,6 +170,7 @@ class DbUserWalletStore private (
     override protected val loggerFactory: NamedLoggerFactory,
     override protected val retryProvider: RetryProvider,
     val domainMigrationId: Long,
+    synchronizerId: SynchronizerId,
     participantId: ParticipantId,
     ingestionConfig: IngestionConfig,
     storeIds: DbMultiDomainAcsStore.StoreIds,
@@ -184,6 +188,7 @@ class DbUserWalletStore private (
       txLogStoreDescriptor = DbUserWalletStore.txLogStoreDescriptor(key, participantId),
       storeIds = storeIds,
       migrationId = domainMigrationId,
+      synchronizerId = synchronizerId,
       ingestionConfig = ingestionConfig,
     )
     with UserWalletStore
@@ -375,7 +380,8 @@ class DbUserWalletStore private (
               WalletTables.txLogTableName,
               domainMigrationId,
               txLogStoreId,
-              sql"entry_type = ${TxLogEntry.EntryType.TransferOfferTxLogEntry} and tracking_id = ${lengthLimited(trackingId)}",
+              (sql"entry_type = ${TxLogEntry.EntryType.TransferOfferTxLogEntry} and " ++
+                WalletTables.HashIndexedColumns.trackingId.equalTo(trackingId)).toActionBuilder,
               sql"order by entry_number desc limit 1",
             ).headOption,
             "getLatestTransferOfferEventByTrackingId",
@@ -401,7 +407,8 @@ class DbUserWalletStore private (
               WalletTables.txLogTableName,
               domainMigrationId,
               txLogStoreId,
-              sql"entry_type = ${TxLogEntry.EntryType.BuyTrafficRequestTxLogEntry} and tracking_id = ${lengthLimited(trackingId)}",
+              (sql"entry_type = ${TxLogEntry.EntryType.BuyTrafficRequestTxLogEntry} and " ++
+                WalletTables.HashIndexedColumns.trackingId.equalTo(trackingId)).toActionBuilder,
               sql"order by entry_number desc limit 1",
             ).headOption,
             "getLatestBuyTrafficRequestEventByTrackingId",

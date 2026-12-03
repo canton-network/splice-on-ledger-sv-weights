@@ -7,7 +7,6 @@ import cats.implicits.{
   catsSyntaxTuple2Semigroupal,
   catsSyntaxTuple3Semigroupal,
   catsSyntaxTuple4Semigroupal,
-  toTraverseOps,
 }
 import cats.syntax.functorFilter.*
 import com.daml.grpc.adapter.ExecutionSequencerFactory
@@ -24,7 +23,11 @@ import com.digitalasset.canton.participant.synchronizer.SynchronizerConnectionCo
 import com.digitalasset.canton.protocol.DynamicSynchronizerParameters
 import com.digitalasset.canton.protocol.OnboardingRestriction.{RestrictedOpen, UnrestrictedOpen}
 import com.digitalasset.canton.resource.DbStorage
-import com.digitalasset.canton.sequencing.{SequencerConnections, TrafficControlParameters}
+import com.digitalasset.canton.sequencing.{
+  SequencerConnectionPenaltyConfig,
+  SequencerConnections,
+  TrafficControlParameters,
+}
 import com.digitalasset.canton.time.{
   Clock,
   NonNegativeFiniteDuration,
@@ -134,16 +137,14 @@ class SV1Initializer(
         SvDsoAutomationService,
     )
   ] = {
+    val initConnection = ledgerClient.readOnlyConnection(
+      this.getClass.getSimpleName,
+      loggerFactory,
+    )
+    val cantonIdentifierConfig = config.cantonIdentifierConfig.getOrElse(
+      SvCantonIdentifierConfig.default(config)
+    )
     for {
-      _ <- synchronizerNodeService.nodes.current.cometbftNode
-        .traverse(_.rotateGenesisGovernanceKeyForSV1(sv1Config.name))
-      initConnection = ledgerClient.readOnlyConnection(
-        this.getClass.getSimpleName,
-        loggerFactory,
-      )
-      cantonIdentifierConfig = config.cantonIdentifierConfig.getOrElse(
-        SvCantonIdentifierConfig.default(config)
-      )
       _ <-
         if (!config.shouldSkipSynchronizerInitialization) {
           SynchronizerNodeInitializer.initializeLocalCantonNodesWithNewIdentities(
@@ -182,6 +183,7 @@ class SV1Initializer(
               config.participantClient.sequencerConnectionPoolDelays.toInternal,
             subscriptionLivenessLimits =
               config.participantClient.subscriptionLivenessLimits.toInternal,
+            sequencerConnectionPenaltyConfig = SequencerConnectionPenaltyConfig.default,
           ),
           psid = Some(psid),
           timeTracker = SynchronizerTimeTrackerConfig(
@@ -229,13 +231,13 @@ class SV1Initializer(
               participantAdminConnection,
               loggerFactory,
               config.latestPackagesOnly,
-              config.parameters.enabledFeatures.enableUnsupportedDarsUnvetting,
             )
             vetting
               .vetCurrentPackages(
                 psid.logical,
                 sv1Config.initialPackageConfig.toPackageConfig,
                 config.additionalPackagesToUnvet,
+                RetryFor.WaitingOnInitDependency,
               )
               .flatMap { _ =>
                 initConnection.ensureUserMetadataAnnotation(
@@ -251,20 +253,21 @@ class SV1Initializer(
       ).tupled
       storeKey = SvStore.Key(svParty, dsoParty)
       domainMigrationId <- resolveDomainMigrationId(Future.successful(0L))
+      synchronizerId = psid.logical
       svStore <- newSvStore(
         storeKey,
         domainMigrationId,
+        synchronizerId,
         participantId,
         svAcsStoreDescriptorUserVersion,
       )
       dsoStore <- newDsoStore(
         svStore.key,
         domainMigrationId,
+        synchronizerId,
         participantId,
         dsoAcsStoreDescriptorUserVersion,
       )
-      psid <- participantAdminConnection.getPhysicalSynchronizerId(config.domains.global.alias)
-      synchronizerId = psid.logical
       packageVersionSupport = PackageVersionSupport.createPackageVersionSupport(
         synchronizerId,
         initConnection,
@@ -293,7 +296,7 @@ class SV1Initializer(
         connection,
         upgradesConfig,
       )
-      // NOTE: we assume that DSO party, cometBft node, sequencer, and mediator nodes are initialized as
+      // NOTE: we assume that DSO party, sequencer, and mediator nodes are initialized as
       // part of deployment and the running of bootstrap scripts. Here we just check that the DSO party
       // is allocated, as a stand-in for all of these actions.
       _ <- retryProvider.waitUntil(
@@ -332,6 +335,7 @@ class SV1Initializer(
           retryProvider,
           loggerFactory,
           config.scan,
+          packageVersionSupport,
         ),
       )
       _ = dsoAutomation.registerLsuTriggers()
@@ -339,6 +343,7 @@ class SV1Initializer(
       withDsoStore = new WithDsoStore(
         dsoAutomation,
         psid,
+        packageVersionSupport,
       )
       _ <- retryProvider.ensureThatB(
         RetryFor.WaitingOnInitDependency,
@@ -348,12 +353,6 @@ class SV1Initializer(
           withDsoStore.foundDso(initialRound)
         },
         logger,
-      )
-      _ <- ensureCometBftGovernanceKeysAreSet(
-        synchronizerNodeService.nodes.current.cometbftNode,
-        svParty,
-        dsoStore,
-        dsoAutomation,
       )
       // Only start the triggers once DsoRules and AmuletRules have been bootstrapped
       _ = dsoAutomation.registerPostOnboardingTriggers()
@@ -468,7 +467,7 @@ class SV1Initializer(
           mediatorDeduplicationTimeout =
             NonNegativeFiniteDuration.fromConfig(config.mediatorDeduplicationTimeout),
           onboardingRestriction = if (config.permissionedSynchronizer) {
-            logger.debug("Using RestrictedOpen onboarding restriction for the synchronizer")
+            logger.info("Using RestrictedOpen onboarding restriction for the synchronizer")
             RestrictedOpen
           } else {
             UnrestrictedOpen
@@ -514,7 +513,7 @@ class SV1Initializer(
                   )
                 sv1PermissionTx <-
                   if (config.permissionedSynchronizer) {
-                    logger.debug(
+                    logger.info(
                       "Proposing ParticipantSynchronizerPermission topology transaction for the SV1"
                     )
                     participantAdminConnection
@@ -610,6 +609,7 @@ class SV1Initializer(
   private class WithDsoStore(
       dsoStoreWithIngestion: AppStoreWithIngestion[SvDsoStore],
       psid: PhysicalSynchronizerId,
+      packageVersionSupport: PackageVersionSupport,
   ) {
 
     private val synchronizerId = psid.logical
@@ -623,6 +623,7 @@ class SV1Initializer(
       retryProvider = retryProvider,
       scanConfig = config.scan,
       loggerFactory = loggerFactory,
+      packageVersionSupport = packageVersionSupport,
     )
 
     /** The one and only entry-point: found a fresh DSO, given a properly
@@ -703,7 +704,6 @@ class SV1Initializer(
                 )
                 for {
                   sv1SynchronizerNodes <- SvUtil.getSV1SynchronizerNodeConfig(
-                    synchronizerNodeService.nodes.current.cometbftNode,
                     synchronizerNodeService.nodes.current,
                     config.scan,
                     psid,

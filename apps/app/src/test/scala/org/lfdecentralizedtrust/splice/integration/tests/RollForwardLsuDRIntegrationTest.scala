@@ -11,6 +11,7 @@ import com.digitalasset.canton.config.NonNegativeFiniteDuration
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.networking.Endpoint
+import com.digitalasset.canton.participant.admin.data.LsuForceFlag
 import com.digitalasset.canton.topology.admin.grpc.TopologyStoreId.Synchronizer
 import com.digitalasset.canton.topology.transaction.GrpcConnection
 import com.digitalasset.canton.version.ProtocolVersion
@@ -61,7 +62,8 @@ class RollForwardLsuDRIntegrationTest
   override protected lazy val runTokenStandardCliSanityCheck = false
 
   override def dbsSuffix = "lsu_dr"
-  override def usesDbs = super.usesDbs ++ super.usesDbs.map(_ + "beforedr")
+  private def beforeDrDbsSuffix = "lsu_drbeforedr"
+  override def usesDbs = super.usesDbs ++ svDbs(beforeDrDbsSuffix)
 
   override implicit val patienceConfig: PatienceConfig = PatienceConfig(scaled(Span(5, Minutes)))
 
@@ -85,7 +87,7 @@ class RollForwardLsuDRIntegrationTest
   val trafficExportTimeFile = File.newTemporaryFile()
 
   // This needs to be long enough in the future that we can start Canton and initialize for SVs.
-  val maxSequencingTime = CantonTimestamp.now().plusSeconds(300)
+  val maxSequencingTime = CantonTimestamp.now().plusSeconds(480)
   // 5s chosen by fair dice roll
   val lowerBoundSequencingTimeExclusive = maxSequencingTime.plusSeconds(5)
   val upgradeTime = lowerBoundSequencingTimeExclusive
@@ -144,7 +146,7 @@ class RollForwardLsuDRIntegrationTest
                         .RollForwardLsu(
                           c.value.name,
                           NonNegativeInt.tryCreate(2),
-                          ProtocolVersion.v37,
+                          ProtocolVersion.v38,
                           exportTimes = Some(
                             SvOnboardingConfig.RollForwardLsuTimestampConfig(
                               topologyExportTime = LsuRollForwardTimestamp.TimestampFromFile(
@@ -170,7 +172,6 @@ class RollForwardLsuDRIntegrationTest
                   .modify(c => c.copy(legacy = c.current.some))
             ),
           ),
-        (_, config) => ConfigTransforms.withBftSequencers(_.contains("Local"))(config),
       )
       .addConfigTransform((_, config) =>
         ConfigTransforms.useDecentralizedSynchronizerSplitwell()(config)
@@ -201,13 +202,12 @@ class RollForwardLsuDRIntegrationTest
         None,
       ),
       participants = false,
-      enableBftSequencer = false,
       logSuffix = "roll-forward-lsu-before-dr",
       // LSU exports the sequencer and mediator keys
       enableKeyDownload = true,
       extraSequencerConfig =
         Seq(s"parameters.lsu-repair.global-max-sequencing-time-exclusive=${maxSequencingTime}"),
-      overrideSvDbsSuffix = Some("lsu_drbeforedr"),
+      overrideSvDbsSuffix = Some(beforeDrDbsSuffix),
     )() {
       val allNodes = Seq[AppBackendReference](
         sv1ScanBackend,
@@ -261,7 +261,6 @@ class RollForwardLsuDRIntegrationTest
           None,
         ),
         participants = false,
-        enableBftSequencer = true,
         logSuffix = "roll-forward-lsu-dr",
         // LSU exports the sequencer and mediator keys
         enableKeyDownload = true,
@@ -450,6 +449,8 @@ class RollForwardLsuDRIntegrationTest
                 )
               )
               .toMap,
+            // The roll-forward skips the serial of the failed LSU.
+            forceFlags = Set(LsuForceFlag.AllowNonConsecutiveSerial),
           )
         }
 

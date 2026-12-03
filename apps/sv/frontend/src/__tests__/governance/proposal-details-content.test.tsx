@@ -9,9 +9,13 @@ import {
 import { VoteRequest } from '@daml.js/splice-dso-governance/lib/Splice/DsoRules';
 import { ContractId } from '@daml/types';
 import {
+  FeatureAppConfigUpdateProposal,
   ProposalDetails,
   ProposalVote,
   ProposalVotingInformation,
+  ArchiveSynchronizerRegistrationProposal,
+  RegisterSynchronizerProposal,
+  UpdateSynchronizerRegistrationProposal,
   UnclaimedActivityRecordProposal,
   UpdateFeatureAppProposal,
   UpdateSvRewardWeightProposal,
@@ -22,7 +26,11 @@ import { server, svUrl } from '../setup/setup';
 import { http, HttpResponse } from 'msw';
 import { ProposalVoteForm } from '../../components/governance/ProposalVoteForm';
 import App from '../../App';
-import { svPartyId } from '../mocks/constants';
+import {
+  activeSynchronizerRegistration,
+  activeSynchronizerRegistrationPayload,
+  svPartyId,
+} from '../mocks/constants';
 import { Wrapper } from '../helpers';
 import {
   EFFECTIVE_AT_LABEL,
@@ -462,6 +470,65 @@ describe('Proposal Details Content', () => {
     expect(screen.queryByTestId('config-change-current-value')).toBeNull();
   });
 
+  test('should render amend featured app config proposal details', () => {
+    const amendDetails = {
+      actionName: 'Update Featured Application Metadata',
+      action: 'SRARC_CreateFeaturedAppConfigUpdateInstruction',
+      proposal: {
+        updates: [
+          {
+            provider: 'provider::1220aaaa',
+            scalarChanges: [
+              {
+                fieldName: 'appKind',
+                label: 'App Category',
+                currentValue: 'Default (unset)',
+                newValue: 'Featured Asset-Moving App',
+              },
+            ],
+            opsAdded: ['ops-carol::1220dddd'],
+            opsRemoved: ['ops-bob::1220cccc'],
+          },
+        ],
+      } as FeatureAppConfigUpdateProposal,
+    } as ProposalDetails;
+
+    render(
+      <Wrapper>
+        <ProposalDetailsContent
+          currentSvPartyId={voteRequest.votingInformation.requester}
+          contractId={voteRequest.contractId}
+          proposalDetails={amendDetails}
+          votingInformation={voteRequest.votingInformation}
+          votes={voteRequest.votes}
+        />
+      </Wrapper>
+    );
+
+    const action = screen.getByTestId('proposal-details-action-value');
+    expect(action.textContent).toMatch('Update Featured Application Metadata');
+
+    const amendSection = screen.getByTestId('proposal-details-amend-feature-app-section');
+    expect(amendSection).toBeInTheDocument();
+
+    const provider = screen.getByTestId('proposal-details-amend-provider-0');
+    expect(provider.textContent).toMatch('provider::1220aaaa');
+
+    // scalar change (appKind) renders via ConfigValuesChanges
+    expect(screen.getByTestId('config-change-field-label').textContent).toBe('App Category');
+    expect(screen.getByTestId('config-change-new-value').textContent).toMatch(
+      'Featured Asset-Moving App'
+    );
+
+    // opsParties diff: one added, one removed
+    expect(screen.getByTestId('proposal-details-amend-ops-0-added-0').textContent).toMatch(
+      'ops-carol::1220dddd'
+    );
+    expect(screen.getByTestId('proposal-details-amend-ops-0-removed-0').textContent).toMatch(
+      'ops-bob::1220cccc'
+    );
+  });
+
   test('should render update sv reward weight proposal details', () => {
     const svToUpdate = 'sv2';
     const updateSvRewardWeightDetails = {
@@ -492,6 +559,38 @@ describe('Proposal Details Content', () => {
     expect(screen.getByTestId('config-change-field-label').textContent).toBe('Weight');
     expect(screen.getByTestId('config-change-current-value').textContent).toBe('999');
     expect(screen.getByTestId('config-change-new-value').textContent).toBe('1000');
+  });
+
+  test('should render unclaimed rewards burn details', () => {
+    const proposalDetails: ProposalDetails = {
+      actionName: 'Burn Unclaimed Rewards',
+      action: 'SRARC_CreateUnclaimedRewardsBurnInstruction',
+      url: 'https://example.com',
+      summary: 'Missed milestone',
+      proposal: { amount: '100.1234567890' },
+    };
+
+    render(
+      <Wrapper>
+        <ProposalDetailsContent
+          currentSvPartyId={voteRequest.votingInformation.requester}
+          contractId={voteRequest.contractId}
+          proposalDetails={proposalDetails}
+          votingInformation={voteRequest.votingInformation}
+          votes={voteRequest.votes}
+        />
+      </Wrapper>
+    );
+
+    expect(screen.getByTestId('proposal-details-action-value')).toHaveTextContent(
+      'Burn Unclaimed Rewards'
+    );
+    expect(
+      screen.getByTestId('proposal-details-unclaimed-rewards-burn-section')
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('proposal-details-amount-value')).toHaveTextContent('100.1234567890');
+    expect(screen.queryByTestId('proposal-details-beneficiary')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('proposal-details-must-mint-before-value')).not.toBeInTheDocument();
   });
 
   test('should render unallocated unclaimed activity record details', () => {
@@ -1508,5 +1607,149 @@ describe('Closed proposal', () => {
 
     expect(screen.queryByTestId('your-vote-form')).not.toBeInTheDocument();
     expect(screen.queryByTestId('your-vote-edit-button')).not.toBeInTheDocument();
+  });
+});
+
+describe('Dedicated synchronizer votes', () => {
+  const liveCid = activeSynchronizerRegistration.contract_id;
+  const archivedCid = '00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff';
+
+  const renderDetails = (proposalDetails: ProposalDetails, isVoteRequest = true) =>
+    render(
+      <Wrapper>
+        <ProposalDetailsContent
+          currentSvPartyId={voteRequest.votingInformation.requester}
+          contractId={voteRequest.contractId}
+          proposalDetails={{ ...proposalDetails, isVoteRequest }}
+          votingInformation={{ ...voteRequest.votingInformation, status: 'In Progress' }}
+          votes={voteRequest.votes}
+        />
+      </Wrapper>
+    );
+
+  const archiveDetails = (dedicatedSynchronizerCid: string) =>
+    ({
+      ...voteRequest.proposalDetails,
+      actionName: 'Offboard Dedicated Synchronizer',
+      action: 'SRARC_ArchiveSynchronizerRegistration',
+      proposal: { dedicatedSynchronizerCid } as ArchiveSynchronizerRegistrationProposal,
+    }) as ProposalDetails;
+
+  const updateDetails = (dedicatedSynchronizerCid: string) =>
+    ({
+      ...voteRequest.proposalDetails,
+      actionName: 'Update Dedicated Synchronizer Registration',
+      action: 'SRARC_UpdateSynchronizerRegistration',
+      proposal: {
+        dedicatedSynchronizerCid,
+        newFields: {
+          paymaster: activeSynchronizerRegistrationPayload.config.paymaster,
+          maxAppActivityWeight: '2.5000000000',
+          maxAssetActivityWeight:
+            activeSynchronizerRegistrationPayload.config.maxAssetActivityWeight,
+        },
+      } as UpdateSynchronizerRegistrationProposal,
+    }) as ProposalDetails;
+
+  test('a register vote shows the synchronizer, paymaster and weights', () => {
+    renderDetails({
+      ...voteRequest.proposalDetails,
+      actionName: 'Register Dedicated Synchronizer',
+      action: 'SRARC_RegisterSynchronizer',
+      proposal: {
+        synchronizerId: 'dedicated::1220deadbeef',
+        paymaster: 'paymaster::1220feedface',
+        maxAppActivityWeight: '1.0000000000',
+        maxAssetActivityWeight: '0.2500000000',
+      } as RegisterSynchronizerProposal,
+    } as ProposalDetails);
+
+    expect(screen.getByTestId('proposal-details-action-value').textContent).toBe(
+      'Register Dedicated Synchronizer'
+    );
+    expect(
+      screen.getByTestId('proposal-details-register-synchronizer-section')
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('proposal-details-synchronizer-id')).toHaveTextContent(
+      'dedicated::1220deadbeef'
+    );
+    expect(screen.getByTestId('proposal-details-paymaster-party-id')).toHaveTextContent(
+      'paymaster::1220feedface'
+    );
+    expect(screen.getByTestId('proposal-details-maxAppActivityWeight').textContent).toBe('1.0');
+    expect(screen.getByTestId('proposal-details-maxAssetActivityWeight').textContent).toBe('0.25');
+  });
+
+  test('an offboard vote shows the synchronizer and paymaster of a live registration', async () => {
+    renderDetails(archiveDetails(liveCid));
+
+    expect(screen.getByTestId('proposal-details-action-value').textContent).toBe(
+      'Offboard Dedicated Synchronizer'
+    );
+    expect(
+      await screen.findByTestId('proposal-details-archive-synchronizer-synchronizer-id')
+    ).toHaveTextContent(activeSynchronizerRegistrationPayload.synchronizerId);
+    expect(
+      screen.getByTestId('proposal-details-archive-synchronizer-paymaster-party-id')
+    ).toHaveTextContent(activeSynchronizerRegistrationPayload.config.paymaster);
+    expect(
+      screen.getByTestId('proposal-details-archive-synchronizer-contract-id')
+    ).toHaveTextContent(liveCid);
+    expect(
+      screen.queryByTestId('proposal-details-archive-synchronizer-stale-warning')
+    ).not.toBeInTheDocument();
+  });
+
+  test('an open offboard vote warns when its registration is no longer active', async () => {
+    renderDetails(archiveDetails(archivedCid));
+
+    expect(
+      await screen.findByTestId('proposal-details-archive-synchronizer-stale-warning')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('proposal-details-archive-synchronizer-contract-id')
+    ).toHaveTextContent(archivedCid);
+  });
+
+  test('a closed offboard vote does not warn, its registration being archived is expected', async () => {
+    renderDetails(archiveDetails(archivedCid), false);
+
+    // Wait for the lookup to settle before asserting the warning's absence.
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('proposal-details-archive-synchronizer-contract-id')
+      ).toHaveTextContent(archivedCid)
+    );
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(
+      screen.queryByTestId('proposal-details-archive-synchronizer-stale-warning')
+    ).not.toBeInTheDocument();
+  });
+
+  test('an update vote shows the changed values, current and proposed side by side', async () => {
+    renderDetails(updateDetails(liveCid));
+
+    expect(screen.getByTestId('proposal-details-action-value').textContent).toBe(
+      'Update Dedicated Synchronizer Registration'
+    );
+    expect(
+      await screen.findByTestId('proposal-details-update-synchronizer-registration-synchronizer-id')
+    ).toHaveTextContent(activeSynchronizerRegistrationPayload.synchronizerId);
+    await waitFor(() =>
+      expect(screen.getByTestId('config-change-current-value').textContent).toBe('1.0')
+    );
+    expect(screen.getAllByTestId('config-change')).toHaveLength(1);
+    expect(screen.getByTestId('config-change-new-value').textContent).toBe('2.5');
+  });
+
+  test('an open update vote on an archived registration warns and shows only the proposal', async () => {
+    renderDetails(updateDetails(archivedCid));
+
+    expect(
+      await screen.findByTestId('proposal-details-update-synchronizer-registration-stale-warning')
+    ).toBeInTheDocument();
+    // Without the current registration there is nothing to compare, so every value is listed.
+    expect(screen.getAllByTestId('config-change')).toHaveLength(3);
+    expect(screen.queryByTestId('config-change-current-value')).toBeNull();
   });
 });

@@ -11,11 +11,47 @@ import {
   switchOverConfigValueToDisplayEntries,
   switchOverEntriesToConfigValue,
   switchOverMapToConfigValue,
+  validateOpsParties,
   validateSwitchOverTimes,
+  validateSynchronizerId,
   visibleSwitchOverRows,
 } from '../components/forms/formValidators';
 
 dayjs.extend(utc);
+
+describe('validateOpsParties', () => {
+  const provider = 'provider::1220aaaa';
+  const alice = 'alice::1220bbbb';
+  const bob = 'bob::1220cccc';
+
+  it('passes with an empty list', () => {
+    expect(validateOpsParties([], provider)).toBe(false);
+  });
+
+  it('ignores blank rows (filtered on submit)', () => {
+    expect(validateOpsParties(['', '   '], provider)).toBe(false);
+  });
+
+  it('passes with valid unique parties', () => {
+    expect(validateOpsParties([alice, bob], provider)).toBe(false);
+  });
+
+  it('rejects an invalid party id format', () => {
+    expect(validateOpsParties(['not-a-party-id'], provider)).toBeTruthy();
+  });
+
+  it('rejects duplicates', () => {
+    expect(validateOpsParties([alice, alice], provider)).toBeTruthy();
+  });
+
+  it('rejects the provider as its own app operations party', () => {
+    expect(validateOpsParties([alice, provider], provider)).toBeTruthy();
+  });
+
+  it('trims before comparing against the provider', () => {
+    expect(validateOpsParties([`  ${provider}  `], provider)).toBeTruthy();
+  });
+});
 
 describe('validateSwitchOverTimes', () => {
   const eff = '2026-09-01T00:00:00Z';
@@ -217,5 +253,32 @@ describe('switch-over display helpers', () => {
       { key: 'amulet-v2', time: '2026-09-10T08:00:00Z' },
     ];
     expect(visibleSwitchOverRows(entries)).toEqual([{ entry: entries[1], index: 1 }]);
+  });
+});
+
+// Mirrors Canton's SynchronizerId parser, which SvAppVoteRequestValidationTest covers in the SV app.
+describe('validateSynchronizerId', () => {
+  const fingerprint = '12207f9750b391b3bb521ead855db783d8cf661f17108e563ca72c0084052f035011';
+
+  it.each([
+    `dedicated::${fingerprint}`,
+    `global-domain::${fingerprint}`,
+    `my dedicated:sync::${fingerprint}`,
+    `${'a'.repeat(185)}::${'1'.repeat(68)}`,
+  ])('accepts %s', id => {
+    expect(validateSynchronizerId(id)).toBe(false);
+  });
+
+  it.each([
+    ['', 'Required'],
+    ['dedicated', 'Expected format: name::fingerprint'],
+    ['dedicated::', 'the fingerprint after `::` is empty'],
+    [`::${fingerprint}`, 'the name before `::` is empty'],
+    [`dedicated::${fingerprint}::extra`, '`::` may appear only once'],
+    [`dedicated!::${fingerprint}`, 'only letters, digits, spaces and : _ - are allowed'],
+    [`${'a'.repeat(186)}::${fingerprint}`, 'the name has more than 185 characters'],
+    [`dedicated::${'1'.repeat(69)}`, 'the fingerprint has more than 68 characters'],
+  ])('rejects %j', (id, message) => {
+    expect(validateSynchronizerId(id)).toContain(message);
   });
 });

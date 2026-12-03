@@ -25,6 +25,7 @@ class SvReconcileBftSequencingParametersIntegrationTest
       .simpleTopology4Svs(this.getClass.getSimpleName)
       .withPreSetup(_ => ())
       .addConfigTransforms(
+        (_, c) => ConfigTransforms.enableBftBlacklisting()(c),
         (_, c) => ConfigTransforms.bumpCantonPortsBy(22_000)(c),
         (_, c) =>
           c.copy(
@@ -60,7 +61,6 @@ class SvReconcileBftSequencingParametersIntegrationTest
       ),
       logSuffix = "bft-sequencing-parameters",
       sv4 = false,
-      enableBftSequencer = true,
     )() {
       sv1Backend.startSync()
       sv1Backend.stop()

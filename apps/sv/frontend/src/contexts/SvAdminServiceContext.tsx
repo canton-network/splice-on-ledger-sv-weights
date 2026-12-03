@@ -20,7 +20,9 @@ import {
   ListDsoRulesVoteRequestsResponse,
   ListDsoRulesVoteResultsResponse,
   ListFeaturedAppRightsByProviderResponse,
+  ListSynchronizerRegistrationsResponse,
   LookupFeaturedAppRightByContractIdResponse,
+  LookupSynchronizerRegistrationByContractIdResponse,
   ListValidatorLicensesResponse,
   ListVoteRequestByTrackingCidResponse,
   ListVoteResultsRequest,
@@ -93,7 +95,6 @@ export interface SvAdminClient {
   listAmuletPriceVotes: () => Promise<ListAmuletPriceVotesResponse>;
   updateDesiredAmuletPrice: (amuletPrice: BigNumber) => Promise<void>;
   listOpenMiningRounds: () => Promise<ListOpenMiningRoundsResponse>;
-  getCometBftNodeDebug: () => Promise<openapi.CometBftNodeDumpOrErrorResponse>;
   getSequencerNodeStatus: () => Promise<openapi.NodeStatus>;
   getMediatorNodeStatus: () => Promise<openapi.NodeStatus>;
   featureSupport: () => Promise<openapi.FeatureSupportResponse>;
@@ -104,6 +105,12 @@ export interface SvAdminClient {
   lookupFeaturedAppRightByContractId: (
     contractId: string
   ) => Promise<LookupFeaturedAppRightByContractIdResponse>;
+  listSynchronizerRegistrations: (
+    synchronizerId: string
+  ) => Promise<ListSynchronizerRegistrationsResponse>;
+  lookupSynchronizerRegistrationByContractId: (
+    contractId: string
+  ) => Promise<LookupSynchronizerRegistrationByContractIdResponse>;
 }
 
 class ApiMiddleware
@@ -234,9 +241,6 @@ export const SvAdminClientProvider: React.FC<React.PropsWithChildren<SvAdminProp
       listOpenMiningRounds: async (): Promise<ListOpenMiningRoundsResponse> => {
         return await svAdminClient.listOpenMiningRounds();
       },
-      getCometBftNodeDebug: async (): Promise<openapi.CometBftNodeDumpOrErrorResponse> => {
-        return await svAdminClient.getCometBftNodeDebugDump();
-      },
       getSequencerNodeStatus: async (): Promise<openapi.NodeStatus> => {
         return await svAdminClient.getSequencerNodeStatus();
       },
@@ -258,6 +262,16 @@ export const SvAdminClientProvider: React.FC<React.PropsWithChildren<SvAdminProp
         contractId: string
       ): Promise<LookupFeaturedAppRightByContractIdResponse> => {
         return await svAdminClient.lookupFeaturedAppRightByContractId(contractId);
+      },
+      listSynchronizerRegistrations: async (
+        synchronizerId: string
+      ): Promise<ListSynchronizerRegistrationsResponse> => {
+        return await svAdminClient.listSynchronizerRegistrations(synchronizerId);
+      },
+      lookupSynchronizerRegistrationByContractId: async (
+        contractId: string
+      ): Promise<LookupSynchronizerRegistrationByContractIdResponse> => {
+        return await svAdminClient.lookupSynchronizerRegistrationByContractId(contractId);
       },
     };
   }, [url, userAccessToken]);

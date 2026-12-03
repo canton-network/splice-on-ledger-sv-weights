@@ -33,20 +33,29 @@ import { sanitizeUrl } from '@canton-network/splice-common-frontend-utils';
 import { Link as RouterLink } from 'react-router';
 import {
   ConfigChange,
+  FeatureAppConfigUpdateEntry,
   ProposalDetails,
   ProposalVote,
   ProposalVotingInformation,
   VoteStatus,
 } from '../../utils/types';
+import { appKindLabel } from '../../utils/governance';
 import { ProposalVoteForm } from './ProposalVoteForm';
 import { ConfigValuesChanges } from './ConfigValuesChanges';
+import { OpsPartiesDiff, OpsPartiesDisplay } from './OpsPartiesDisplay';
 import { JsonDiffAccordion } from './JsonDiffAccordion';
 import { useDsoInfos } from '../../contexts/SvContext';
 import { DetailItem } from './proposal-details/DetailItem';
+import { UnclaimedRewardsBurnSection } from './proposal-details/UnclaimedRewardsBurnSection';
 import { CreateUnallocatedUnclaimedActivityRecordSection } from './proposal-details/CreateUnallocatedUnclaimedActivityRecordSection';
+import {
+  ArchiveSynchronizerRegistrationSection,
+  RegisterSynchronizerSection,
+  UpdateSynchronizerRegistrationSection,
+} from './proposal-details/SynchronizerRegistrationSections';
 import { CopyableIdentifier, CopyableUrl, MemberIdentifier, VoteStats } from '../ui';
 import { useQuery } from '@tanstack/react-query';
-import { useSvAdminClient } from '../../contexts/SvAdminServiceContext';
+import { useGovernanceReadClient } from '../../contexts/GovernanceReadClientContext';
 import {
   DEFAULT_APP_ACTIVITY_WEIGHT,
   EFFECTIVE_AT_LABEL,
@@ -68,7 +77,7 @@ export function hasAlteredDisabledFields(changes: ConfigChange[]): boolean {
 dayjs.extend(relativeTime);
 
 export interface ProposalDetailsContentProps {
-  currentSvPartyId: string;
+  currentSvPartyId: string | undefined;
   contractId: ContractId<VoteRequest>;
   proposalDetails: ProposalDetails;
   votingInformation: ProposalVotingInformation;
@@ -82,6 +91,7 @@ export const ProposalDetailsContent: React.FC<ProposalDetailsContentProps> = pro
 
   const votesHooks = useVotesHooks();
   const dsoInfoQuery = useDsoInfos();
+  const isReadOnly = votesHooks.isReadOnly;
 
   const isClosed = !proposalDetails.isVoteRequest || votingInformation.status === 'Rejected';
 
@@ -155,8 +165,11 @@ export const ProposalDetailsContent: React.FC<ProposalDetailsContentProps> = pro
   const yourVote = votes.find(vote => vote.sv === currentSvPartyId);
   const hasVoted = yourVote?.vote === 'accepted' || yourVote?.vote === 'rejected';
   const isEditingVote = editFormKey > 0;
-  const showVoteForm =
-    proposalDetails.isVoteRequest && !isClosed && (!hasVoted || isEditingVote || voteSubmitted);
+  const isOpen = proposalDetails.isVoteRequest && !isClosed;
+  // Read-only mode: keep the section visible for open proposals, but never mount the form.
+  const showYourVoteSection = isReadOnly
+    ? isOpen
+    : isOpen && (!hasVoted || isEditingVote || voteSubmitted);
 
   const { acceptedVotes, rejectedVotes, awaitingVotes } = votes.reduce(
     (acc, vote) => {
@@ -238,6 +251,8 @@ export const ProposalDetailsContent: React.FC<ProposalDetailsContentProps> = pro
             <FeatureAppSection
               provider={proposalDetails.proposal.provider}
               activityWeight={proposalDetails.proposal.activityWeight}
+              appKind={proposalDetails.proposal.appKind}
+              opsParties={proposalDetails.proposal.opsParties}
             />
           )}
 
@@ -252,12 +267,39 @@ export const ProposalDetailsContent: React.FC<ProposalDetailsContentProps> = pro
             />
           )}
 
+          {proposalDetails.action === 'SRARC_CreateFeaturedAppConfigUpdateInstruction' && (
+            <AmendFeatureAppSection updates={proposalDetails.proposal.updates} />
+          )}
+
           {proposalDetails.action === 'SRARC_UpdateSvRewardWeight' && (
             <UpdateSvRewardWeightSection
               svToUpdate={proposalDetails.proposal.svToUpdate}
               currentWeight={proposalDetails.proposal.currentWeight}
               weightChange={proposalDetails.proposal.weightChange}
             />
+          )}
+
+          {proposalDetails.action === 'SRARC_RegisterSynchronizer' && (
+            <RegisterSynchronizerSection proposal={proposalDetails.proposal} />
+          )}
+
+          {proposalDetails.action === 'SRARC_ArchiveSynchronizerRegistration' && (
+            <ArchiveSynchronizerRegistrationSection
+              dedicatedSynchronizerCid={proposalDetails.proposal.dedicatedSynchronizerCid}
+              isOpen={!isClosed}
+            />
+          )}
+
+          {proposalDetails.action === 'SRARC_UpdateSynchronizerRegistration' && (
+            <UpdateSynchronizerRegistrationSection
+              dedicatedSynchronizerCid={proposalDetails.proposal.dedicatedSynchronizerCid}
+              newFields={proposalDetails.proposal.newFields}
+              isOpen={!isClosed}
+            />
+          )}
+
+          {proposalDetails.action === 'SRARC_CreateUnclaimedRewardsBurnInstruction' && (
+            <UnclaimedRewardsBurnSection amount={proposalDetails.proposal.amount} />
           )}
 
           {proposalDetails.action === 'SRARC_CreateUnallocatedUnclaimedActivityRecord' && (
@@ -481,7 +523,9 @@ export const ProposalDetailsContent: React.FC<ProposalDetailsContentProps> = pro
                 isYou={vote.isYou}
                 isClosed={isClosed}
                 onEdit={
-                  vote.isYou && hasVoted && !isClosed ? () => setEditFormKey(k => k + 1) : undefined
+                  !isReadOnly && vote.isYou && hasVoted && !isClosed
+                    ? () => setEditFormKey(k => k + 1)
+                    : undefined
                 }
               />
             ))}
@@ -495,7 +539,7 @@ export const ProposalDetailsContent: React.FC<ProposalDetailsContentProps> = pro
           </Box>
         </VoteSection>
 
-        {showVoteForm && (
+        {showYourVoteSection && (
           <VoteSection
             title="Your Vote"
             data-testid="proposal-details-your-vote"
@@ -503,13 +547,19 @@ export const ProposalDetailsContent: React.FC<ProposalDetailsContentProps> = pro
             centered
             ref={yourVoteSectionRef}
           >
-            <ProposalVoteForm
-              key={editFormKey}
-              voteRequestContractId={contractId}
-              currentSvPartyId={currentSvPartyId}
-              onSubmissionStart={() => setVoteSubmitted(true)}
-              votes={votes}
-            />
+            {isReadOnly ? (
+              <Typography>Voting is read-only in this view.</Typography>
+            ) : (
+              <ProposalVoteForm
+                key={editFormKey}
+                voteRequestContractId={contractId}
+                // Casting a vote needs only the SV app session, not the party; '' as before if
+                // the party is not known yet.
+                currentSvPartyId={currentSvPartyId ?? ''}
+                onSubmissionStart={() => setVoteSubmitted(true)}
+                votes={votes}
+              />
+            )}
           </VoteSection>
         )}
       </Stack>
@@ -783,9 +833,16 @@ const OffboardMemberSection = ({ memberPartyId }: OffboardMemberSectionProps) =>
 interface FeatureAppSectionProps {
   provider: string;
   activityWeight: string;
+  appKind?: string;
+  opsParties?: string[];
 }
 
-const FeatureAppSection = ({ provider, activityWeight }: FeatureAppSectionProps) => {
+const FeatureAppSection = ({
+  provider,
+  activityWeight,
+  appKind,
+  opsParties,
+}: FeatureAppSectionProps) => {
   return (
     <Box
       id="proposal-details-feature-app-section"
@@ -804,10 +861,26 @@ const FeatureAppSection = ({ provider, activityWeight }: FeatureAppSectionProps)
         labelId="proposal-details-feature-app-label"
       />
       <DetailItem
-        label="Activity Weight"
+        label="App Composition Weight"
         value={activityWeight}
         labelId="proposal-details-feature-app-activity-weight-label"
         valueId="proposal-details-feature-app-activity-weight-value"
+      />
+      <DetailItem
+        label="App Category"
+        value={appKindLabel(appKind ?? '')}
+        labelId="proposal-details-feature-app-kind-label"
+        valueId="proposal-details-feature-app-kind-value"
+      />
+      <DetailItem
+        label="App Operations Parties"
+        value={
+          <OpsPartiesDisplay
+            parties={opsParties ?? []}
+            idPrefix="proposal-details-feature-app-ops"
+          />
+        }
+        labelId="proposal-details-feature-app-ops-label"
       />
     </Box>
   );
@@ -818,11 +891,12 @@ interface UnfeatureAppSectionProps {
 }
 
 const UnfeatureAppSection = ({ rightContractId }: UnfeatureAppSectionProps) => {
-  const svAdminClient = useSvAdminClient();
+  const governanceReadClient = useGovernanceReadClient();
   const providerQuery = useQuery({
     queryKey: ['featuredAppRightProvider', rightContractId],
     queryFn: async () => {
-      const response = await svAdminClient.lookupFeaturedAppRightByContractId(rightContractId);
+      const response =
+        await governanceReadClient.lookupFeaturedAppRightByContractId(rightContractId);
       const contract = response.featured_app_right;
       return (contract?.payload as { provider?: string } | undefined)?.provider ?? null;
     },
@@ -871,11 +945,12 @@ const UpdateFeatureAppSection = ({
   rightContractId,
   newActivityWeight,
 }: UpdateFeatureAppSectionProps) => {
-  const svAdminClient = useSvAdminClient();
+  const governanceReadClient = useGovernanceReadClient();
   const providerQuery = useQuery({
     queryKey: ['featuredAppRightProviderAndWeight', rightContractId],
     queryFn: async () => {
-      const response = await svAdminClient.lookupFeaturedAppRightByContractId(rightContractId);
+      const response =
+        await governanceReadClient.lookupFeaturedAppRightByContractId(rightContractId);
       const contract = response.featured_app_right;
       const payload = contract?.payload as
         { provider?: string; activityWeight?: string | null } | undefined;
@@ -930,6 +1005,56 @@ const UpdateFeatureAppSection = ({
           />
         }
       />
+    </Box>
+  );
+};
+
+interface AmendFeatureAppSectionProps {
+  updates: FeatureAppConfigUpdateEntry[];
+}
+
+// Amend details: one block per provider — provider id, scalar changes (appKind /
+// activityWeight) via ConfigValuesChanges, and opsParties as an added/removed diff. The amend
+// form authors a single provider; the list keeps details forward-compatible with multi-provider
+// instructions.
+const AmendFeatureAppSection = ({ updates }: AmendFeatureAppSectionProps) => {
+  return (
+    <Box
+      id="proposal-details-amend-feature-app-section"
+      data-testid="proposal-details-amend-feature-app-section"
+      sx={{ display: 'contents' }}
+    >
+      {updates.map((update, i) => (
+        <React.Fragment key={i}>
+          <DetailItem
+            label="Provider Party ID"
+            value={
+              <CopyableIdentifier
+                value={update.provider}
+                size="large"
+                data-testid={`proposal-details-amend-provider-${i}`}
+              />
+            }
+            labelId={`proposal-details-amend-provider-label-${i}`}
+          />
+          {update.scalarChanges.length > 0 && (
+            <DetailItem
+              label="Config Changes"
+              value={<ConfigValuesChanges changes={update.scalarChanges} />}
+            />
+          )}
+          <DetailItem
+            label="Changes to App Operations Parties"
+            value={
+              <OpsPartiesDiff
+                added={update.opsAdded}
+                removed={update.opsRemoved}
+                idPrefix={`proposal-details-amend-ops-${i}`}
+              />
+            }
+          />
+        </React.Fragment>
+      ))}
     </Box>
   );
 };
