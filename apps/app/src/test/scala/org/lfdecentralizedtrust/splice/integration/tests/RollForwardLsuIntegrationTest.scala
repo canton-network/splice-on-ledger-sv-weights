@@ -58,7 +58,7 @@ class RollForwardLsuIntegrationTest
 
   override implicit val patienceConfig: PatienceConfig = PatienceConfig(scaled(Span(5, Minutes)))
 
-  private val successorPv = ProtocolVersion.v37
+  private val successorPv = ProtocolVersion.v38
 
   override def environmentDefinition: SpliceEnvironmentDefinition =
     EnvironmentDefinition
@@ -129,7 +129,6 @@ class RollForwardLsuIntegrationTest
                   .replace(Some(ScanRollForwardLsuConfig(upgradeTime = None)))
             ),
           ),
-        (_, config) => ConfigTransforms.withBftSequencers(_.contains("Local"))(config),
       )
       .addConfigTransform((_, config) =>
         ConfigTransforms.useDecentralizedSynchronizerSplitwell()(config)
@@ -233,7 +232,6 @@ class RollForwardLsuIntegrationTest
         None,
       ),
       participants = false,
-      enableBftSequencer = true,
       logSuffix = "roll-forward-lsu",
       // LSU exports the sequencer and mediator keys
       enableKeyDownload = true,

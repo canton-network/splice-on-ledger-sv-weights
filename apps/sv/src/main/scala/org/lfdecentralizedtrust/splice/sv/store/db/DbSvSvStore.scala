@@ -3,6 +3,7 @@
 
 package org.lfdecentralizedtrust.splice.sv.store.db
 
+import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.tracing.TraceContext
 
 import org.lfdecentralizedtrust.splice.store.db.DbMultiDomainAcsStore
@@ -21,6 +22,7 @@ import org.lfdecentralizedtrust.splice.util.{Contract, TemplateJsonDecoder}
 import com.digitalasset.canton.lifecycle.CloseContext
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.resource.DbStorage
+import com.digitalasset.canton.resource.DbStorage.Implicits.BuilderChain.toSQLActionBuilderChain
 import com.digitalasset.canton.topology.ParticipantId
 import org.lfdecentralizedtrust.splice.config.IngestionConfig
 import org.lfdecentralizedtrust.splice.store.db.AcsQueries.AcsStoreId
@@ -34,6 +36,7 @@ class DbSvSvStore private (
     override protected val outerLoggerFactory: NamedLoggerFactory,
     override protected val retryProvider: RetryProvider,
     val domainMigrationId: Long,
+    synchronizerId: SynchronizerId,
     participantId: ParticipantId,
     ingestionConfig: IngestionConfig,
     storeIds: DbMultiDomainAcsStore.StoreIds,
@@ -51,6 +54,7 @@ class DbSvSvStore private (
         DbSvSvStore.acsStoreDescriptor(key, participantId, acsStoreDescriptorUserVersion),
       storeIds = storeIds,
       migrationId = domainMigrationId,
+      synchronizerId = synchronizerId,
       ingestionConfig = ingestionConfig,
     )
     with SvSvStore
@@ -76,13 +80,12 @@ class DbSvSvStore private (
             acsStoreId,
             domainMigrationId,
             ValidatorOnboarding.COMPANION,
-            where = sql"""
-              onboarding_secret = ${lengthLimited(secret)}
+            where = (SvTables.HashIndexedColumns.onboardingSecret.equalTo(secret) ++ sql"""
                 or (
                   onboarding_secret like '{%'
-                  and (onboarding_secret::jsonb ->> 'secret') = ${lengthLimited(secret)}
+                  and (onboarding_secret::jsonb ->> 'secret') = $secret
                 )
-              """,
+              """).toActionBuilder,
           ).headOption,
           "lookupValidatorOnboardingBySecretWithOffset",
         )
@@ -104,13 +107,12 @@ class DbSvSvStore private (
               acsStoreId,
               domainMigrationId,
               UsedSecret.COMPANION,
-              where = sql"""
-                  onboarding_secret = ${lengthLimited(secret)}
+              where = (SvTables.HashIndexedColumns.onboardingSecret.equalTo(secret) ++ sql"""
                   or (
                     onboarding_secret like '{%'
-                    and (onboarding_secret::jsonb ->> 'secret') = ${lengthLimited(secret)}
+                    and (onboarding_secret::jsonb ->> 'secret') = $secret
                   )
-                """,
+                """).toActionBuilder,
             ).headOption,
             "lookupUsedSecretWithOffset",
           )
@@ -130,6 +132,7 @@ object DbSvSvStore {
       outerLoggerFactory: NamedLoggerFactory,
       retryProvider: RetryProvider,
       domainMigrationId: Long,
+      synchronizerId: SynchronizerId,
       participantId: ParticipantId,
       ingestionConfig: IngestionConfig,
       acsStoreDescriptorUserVersion: Option[Long] = None,
@@ -153,6 +156,7 @@ object DbSvSvStore {
           outerLoggerFactory = outerLoggerFactory,
           retryProvider = retryProvider,
           domainMigrationId = domainMigrationId,
+          synchronizerId = synchronizerId,
           participantId = participantId,
           ingestionConfig = ingestionConfig,
           storeIds,

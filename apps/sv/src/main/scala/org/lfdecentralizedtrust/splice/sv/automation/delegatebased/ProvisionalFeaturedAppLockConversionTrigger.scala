@@ -3,6 +3,7 @@
 
 package org.lfdecentralizedtrust.splice.sv.automation.delegatebased
 
+import org.lfdecentralizedtrust.splice.sv.automation.unavailableparties.UnavailablePartiesGuard
 import com.digitalasset.canton.topology.PartyId
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.MonadUtil
@@ -63,6 +64,7 @@ class ProvisionalFeaturedAppLockConversionTrigger(
       task.work.vettedVersion.toString,
       task.work.stakeholders,
       ignoreUnresponsiveParties = true,
+      unprocessed = task.work.expiredContracts.size,
     )(convertLocks(task, controller))
 
   /** The query only returns locks whose provider has a live `FeaturedAppRight`, so a missing one

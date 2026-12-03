@@ -79,7 +79,6 @@ class DsoDelegateBasedAutomationService(
     registerTrigger(
       new ExpiredAmuletTransferInstructionTrigger(
         config,
-        clock,
         triggerContext,
         svTaskContext,
         unavailablePartiesStore,
@@ -88,7 +87,6 @@ class DsoDelegateBasedAutomationService(
     registerTrigger(
       new ExpiredAmuletAllocationTrigger(
         config,
-        clock,
         triggerContext,
         svTaskContext,
         unavailablePartiesStore,
@@ -97,7 +95,6 @@ class DsoDelegateBasedAutomationService(
     registerTrigger(
       new ExpiredAmuletAllocationV2Trigger(
         config,
-        clock,
         triggerContext,
         svTaskContext,
         unavailablePartiesStore,
@@ -109,6 +106,12 @@ class DsoDelegateBasedAutomationService(
     registerTrigger(new ExpireIssuingMiningRoundTrigger(triggerContext, svTaskContext))
     registerTrigger(new ExpireStaleConfirmationsTrigger(triggerContext, svTaskContext))
     registerTrigger(new GarbageCollectAmuletPriceVotesTrigger(triggerContext, svTaskContext))
+    registerTrigger(
+      new ExecuteFeaturedAppConfigUpdateInstructionTrigger(triggerContext, svTaskContext)
+    )
+    registerTrigger(
+      new ExpireFeaturedAppConfigUpdateInstructionTrigger(triggerContext, svTaskContext)
+    )
 
     registerTrigger(new MergeUnclaimedRewardsTrigger(triggerContext, svTaskContext))
     registerTrigger(
@@ -178,6 +181,18 @@ class DsoDelegateBasedAutomationService(
     )
     registerTrigger(
       new ExpiredUnclaimedActivityRecordTrigger(
+        triggerContext,
+        svTaskContext,
+      )
+    )
+    registerTrigger(
+      new ExecuteUnclaimedRewardsBurnInstructionTrigger(
+        triggerContext,
+        svTaskContext,
+      )
+    )
+    registerTrigger(
+      new ExpiredUnclaimedRewardsBurnInstructionTrigger(
         triggerContext,
         svTaskContext,
       )
@@ -294,6 +309,8 @@ object DsoDelegateBasedAutomationService extends AutomationServiceCompanion {
     aTrigger[AllocateUnallocatedUnclaimedActivityRecordTrigger],
     aTrigger[ExpiredUnallocatedUnclaimedActivityRecordTrigger],
     aTrigger[ExpiredUnclaimedActivityRecordTrigger],
+    aTrigger[ExecuteUnclaimedRewardsBurnInstructionTrigger],
+    aTrigger[ExpiredUnclaimedRewardsBurnInstructionTrigger],
     aTrigger[MergeUnclaimedDevelopmentFundCouponsTrigger],
     aTrigger[ExpiredDevelopmentFundCouponTrigger],
     aTrigger[ExpireRewardCouponV2Trigger],
@@ -305,5 +322,7 @@ object DsoDelegateBasedAutomationService extends AutomationServiceCompanion {
     aTrigger[ExpireGovernanceLockTransferTrigger],
     aTrigger[ExpireGovernanceLockSubstitutionTrigger],
     aTrigger[ProvisionalFeaturedAppLockConversionTrigger],
+    aTrigger[ExecuteFeaturedAppConfigUpdateInstructionTrigger],
+    aTrigger[ExpireFeaturedAppConfigUpdateInstructionTrigger],
   )
 }

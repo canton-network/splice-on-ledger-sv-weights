@@ -11,6 +11,7 @@ import org.apache.pekko.http.scaladsl.client.RequestBuilding.{Get, Post}
 import org.apache.pekko.http.scaladsl.model.{ContentTypes, HttpEntity, StatusCodes}
 import org.apache.pekko.http.scaladsl.model.headers.RawHeader
 import org.apache.pekko.http.scaladsl.unmarshalling.Unmarshal
+import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.RewardCouponV2
 import org.lfdecentralizedtrust.splice.codegen.java.splice.amuletrules.AmuletRules
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.svstate.SvNodeState
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.{DsoRules, VoteRequest}
@@ -23,19 +24,16 @@ import org.lfdecentralizedtrust.splice.config.ConfigTransforms.{
   ConfigurableApp,
 }
 import org.lfdecentralizedtrust.splice.integration.EnvironmentDefinition
-import org.lfdecentralizedtrust.splice.integration.tests.SpliceTests.{
-  IntegrationTestWithIsolatedEnvironment,
-  SpliceTestConsoleEnvironment,
-}
+import org.lfdecentralizedtrust.splice.integration.tests.SpliceTests.IntegrationTestWithIsolatedEnvironment
 import org.lfdecentralizedtrust.splice.scan.admin.api.client.commands.HttpScanAppClient
 import org.lfdecentralizedtrust.splice.scan.config.CantonBftPeerConfig
 import org.lfdecentralizedtrust.splice.store.MultiDomainAcsStore.ContractState
+import org.lfdecentralizedtrust.splice.store.Limit
 import org.lfdecentralizedtrust.splice.sv.automation.delegatebased.{
   AdvanceOpenMiningRoundTrigger,
   ExpireIssuingMiningRoundTrigger,
 }
 import org.lfdecentralizedtrust.splice.util.*
-import org.lfdecentralizedtrust.splice.validator.automation.TopupMemberTrafficTrigger
 import org.lfdecentralizedtrust.splice.wallet.automation.CollectRewardsAndMergeAmuletsTrigger
 
 import java.util.Optional
@@ -95,6 +93,11 @@ class ScanIntegrationTest
         ConfigTransforms.updateInitialTickDuration(NonNegativeFiniteDuration.ofMillis(500))(config)
       )
       .withTrafficTopupsEnabled
+
+  // The RewardCouponV2 test creates the coupon directly as the DSO.
+  override protected lazy val sanityChecksIgnoredRootCreates = Seq(
+    RewardCouponV2.TEMPLATE_ID_WITH_PACKAGE_ID
+  )
 
   "getAcsSnapshot respects custom timeout" in { implicit env =>
     loggerFactory.assertLogsUnordered(
@@ -294,6 +297,80 @@ class ScanIntegrationTest
     }
   }
 
+  "serve RewardCouponV2 created event blobs via getRewardCouponsV2Disclosures" taggedAs Tags.SpliceAmulet_0_1_19 in {
+    implicit env =>
+      val bobValidatorParty = bobValidatorBackend.getValidatorPartyId()
+      // A contract of a different template, which the endpoint must omit.
+      val amuletRulesCid = sv1ScanBackend.getAmuletRules().contractId.contractId
+
+      // CollectRewardsAndMergeAmuletsTrigger is paused for this suite, so the coupon is not minted away.
+      val (_, couponCid) = actAndCheck(
+        "Create a RewardCouponV2 for bob's validator",
+        createRewardCouponsV2(Seq((bobValidatorParty, BigDecimal(1.0), None))),
+      )(
+        "The DSO store ingests the coupon",
+        _ =>
+          sv1Backend.appState.dsoStore
+            .listRewardCouponsV2()
+            .futureValue
+            .filter(_.payload.provider == bobValidatorParty.toProtoPrimitive)
+            .loneElement
+            .contractId
+            .contractId,
+      )
+
+      clue("Scan serves the created event blob for the active coupon and omits non-matches") {
+        eventually() {
+          val disclosures =
+            sv1ScanBackend.getRewardCouponsV2Disclosures(Seq(couponCid, amuletRulesCid))
+          disclosures.keySet shouldBe Set(couponCid)
+          disclosures(couponCid).size should be > 0
+        }
+      }
+
+      clue("Requests exceeding the 100 contract-id limit are rejected with 400") {
+        assertThrowsAndLogsCommandFailures(
+          sv1ScanBackend.getRewardCouponsV2Disclosures(Seq.fill(101)(couponCid)),
+          _.errorMessage should (include("HTTP 400 Bad Request") and include(
+            "Expected 'contract_ids' to contain at most 100 items, but contained 101."
+          )),
+        )
+      }
+  }
+
+  "reject page sizes larger than 1000 with 400" in { implicit env =>
+    import env.{actorSystem, executionContext}
+    registerHttpConnectionPoolsCleanup(env)
+
+    val tooMany = Limit.DefaultMaxPageSize + 1
+    val before = "2024-01-01T00:00:00Z"
+    val cases: Seq[(String, String)] = Seq(
+      "/api/scan/v2/updates" -> s"""{"page_size":$tooMany}""",
+      "/api/scan/v0/events" -> s"""{"page_size":$tooMany}""",
+      "/api/scan/v0/admin/sv/voteresults" -> s"""{"limit":$tooMany}""",
+      "/api/scan/v0/backfilling/updates-before" ->
+        s"""{"migration_id":0,"synchronizer_id":"${decentralizedSynchronizerId.toProtoPrimitive}","before":"$before","count":$tooMany}""",
+      "/api/scan/v0/backfilling/import-updates" ->
+        s"""{"migration_id":0,"after_update_id":"","limit":$tooMany}""",
+      "/api/scan/v0/backfilling/votes-before" ->
+        s"""{"before_record_time":"$before","before_event_number":0,"count":$tooMany}""",
+    )
+
+    forEvery(Table(("path", "body"), cases*)) { case (path, body) =>
+      val response = Http()
+        .singleRequest(
+          Post(s"${sv1ScanBackend.httpClientConfig.url}$path")
+            .withEntity(HttpEntity(ContentTypes.`application/json`, body))
+        )
+        .futureValue
+      val responseBody = Unmarshal(response.entity).to[String].futureValue
+      clue(s"$path responded with $responseBody") {
+        response.status shouldBe StatusCodes.BadRequest
+        responseBody should include(s"Exceeded limit maximum ($tooMany > ")
+      }
+    }
+  }
+
   "return bft sequencers" in { implicit env =>
     val bftSequencers = sv1ScanBackend.listBftSequencers()
     bftSequencers should have size 2
@@ -397,15 +474,5 @@ class ScanIntegrationTest
       )
       .futureValue
     response.status shouldBe StatusCodes.OK
-  }
-
-  def triggerTopupAliceAndBob()(implicit env: SpliceTestConsoleEnvironment): (Boolean, Boolean) = {
-    val aliceTopupTrigger =
-      aliceValidatorBackend.appState.automation.trigger[TopupMemberTrafficTrigger]
-    val bobTopupTrigger =
-      bobValidatorBackend.appState.automation.trigger[TopupMemberTrafficTrigger]
-    bobTopupTrigger.pause().futureValue
-    aliceTopupTrigger.pause().futureValue
-    (aliceTopupTrigger.runOnce().futureValue, bobTopupTrigger.runOnce().futureValue)
   }
 }
