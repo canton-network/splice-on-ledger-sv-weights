@@ -15,6 +15,7 @@ import DA.TextMap qualified as TextMap
 import DA.Text qualified as Text
 
 import Splice.Amulet
+import Splice.Amulet.SvRightsOwner
 import Splice.AmuletRules
 import Splice.Round
 import Splice.Schedule
@@ -1443,6 +1444,24 @@ testActionTextLimits = do
         dsoAction = SRARC_CreateUnclaimedRewardsBurnInstruction DsoRules_CreateUnclaimedRewardsBurnInstruction with
           amount = 10.0
           reason
+      svRightsOwnerInfo svNodeAssignmentId svNodeName = SvRightsOwnerInfo with
+        rightsOwnerParty = svX
+        svNodeAssignments = TextMap.fromList [(svNodeAssignmentId, SvNodeAssignment with
+          svNodeName
+          rewardWeight = 19
+          escrowBeneficiaries = []
+          beneficiaries = []
+          defaultBeneficiary = svX)]
+      validInfo = svRightsOwnerInfo "svX-assignment" "svX"
+      migrateSvRightsOwners name info = ARC_DsoRules with
+        dsoAction = SRARC_MigrateToOnLedgerSvRightsOwners DsoRules_MigrateToOnLedgerSvRightsOwners with
+          svRightsOwners = TextMap.fromList [(name, info)]
+      addSvRightsOwner name info = ARC_DsoRules with
+        dsoAction = SRARC_AddSvRightsOwner DsoRules_AddSvRightsOwner with name; info
+      removeSvRightsOwner name = ARC_DsoRules with
+        dsoAction = SRARC_RemoveSvRightsOwner DsoRules_RemoveSvRightsOwner with name
+      updateSvRightsOwnerInfo name baseInfo newInfo = ARC_DsoRules with
+        dsoAction = SRARC_UpdateSvRightsOwnerInfo DsoRules_UpdateSvRightsOwnerInfo with name; baseInfo; newInfo
       requestVote action = void $ exerciseCmd dsoRulesCid DsoRules_RequestVote with
         requester = sv1
         action
@@ -1465,4 +1484,14 @@ testActionTextLimits = do
   checkLimit "reason" maxToken $ \reason -> confirmOnboarding "svX" "svX-participant-id" reason
   checkLimit "reason" maxText createActivityRecord
   checkLimit "reason" maxText createBurnInstruction
+  checkLimit "name" maxIdentifier $ \name -> migrateSvRightsOwners name validInfo
+  checkLimit "svNodeAssignmentId" maxIdentifier $ \svNodeAssignmentId -> migrateSvRightsOwners "svX" (svRightsOwnerInfo svNodeAssignmentId "svX")
+  checkLimit "svNodeName" maxIdentifier $ \svNodeName -> migrateSvRightsOwners "svX" (svRightsOwnerInfo "svX-assignment" svNodeName)
+  checkLimit "name" maxIdentifier $ \name -> addSvRightsOwner name validInfo
+  checkLimit "svNodeAssignmentId" maxIdentifier $ \svNodeAssignmentId -> addSvRightsOwner "svX" (svRightsOwnerInfo svNodeAssignmentId "svX")
+  checkLimit "svNodeName" maxIdentifier $ \svNodeName -> addSvRightsOwner "svX" (svRightsOwnerInfo "svX-assignment" svNodeName)
+  checkLimit "name" maxIdentifier removeSvRightsOwner
+  checkLimit "name" maxIdentifier $ \name -> updateSvRightsOwnerInfo name validInfo validInfo
+  checkLimit "svNodeAssignmentId" maxIdentifier $ \svNodeAssignmentId -> updateSvRightsOwnerInfo "svX" (svRightsOwnerInfo svNodeAssignmentId "svX") validInfo
+  checkLimit "svNodeName" maxIdentifier $ \svNodeName -> updateSvRightsOwnerInfo "svX" validInfo (svRightsOwnerInfo "svX-assignment" svNodeName)
   pure ()
