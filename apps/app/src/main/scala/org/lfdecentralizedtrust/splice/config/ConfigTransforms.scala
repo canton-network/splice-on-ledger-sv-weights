@@ -660,6 +660,11 @@ object ConfigTransforms {
       )
     )
 
+  def withOnLedgerSvRightOwners: ConfigTransform =
+    updateAllSvAppFoundDsoConfigs_(c =>
+      c.copy(onLedgerSvRightOwners = Some(SvOnboardingConfig.OnLedgerSvRightOwnersConfig()))
+    )
+
   def withFeaturedAppMarkers: ConfigTransform =
     updateAllSvAppFoundDsoConfigs_(c => c.copy(initialRewardConfig = None))
 
