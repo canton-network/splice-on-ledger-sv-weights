@@ -1207,6 +1207,9 @@ function subcmd_no_illegal_daml_references() {
       'ssue.*(dso|Dso|DSO)'
       # No Github issue links, but allow links to docs
       '(?<!hyperledger-labs\.)github(?!.io/hashlink)(?!.com/canton-foundation/cips)'
+      # Always use the plural form "SV rights owner"
+      '(?i)(?<![a-z])right owner'
+      '[Rr]ightOwner'
 
       )
     for pattern in "${illegal_patterns[@]}"; do

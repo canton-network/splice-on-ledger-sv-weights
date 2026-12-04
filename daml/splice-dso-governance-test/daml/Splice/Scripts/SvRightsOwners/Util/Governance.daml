@@ -1,0 +1,204 @@
+-- Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+module Splice.Scripts.SvRightsOwners.Util.Governance where
+
+import DA.List (last)
+import qualified DA.Map as Map
+import qualified DA.TextMap as TextMap
+
+import Daml.Script
+
+import qualified Splice.Amulet.SvRightsOwner as Amulet
+import Splice.DSO.Instruction
+import Splice.DSO.SvState (SvRewardState)
+import Splice.DsoRules
+import Splice.SvOnboarding (SvOnboardingConfirmed)
+
+import qualified Splice.Scripts.DsoTestUtils as DsoTestUtils
+import qualified Splice.Scripts.Util as AmuletScripts
+import Splice.Scripts.SvRightsOwners.Util.Fixture
+import Splice.Scripts.SvRightsOwners.Util.Rewards (mintWith)
+import Splice.Testing.Registries.AmuletRegistry (getActiveOpenRoundsSorted)
+
+addChoiceFor : SvRightsOwner -> DsoRules_AddSvRightsOwner
+addChoiceFor owner = DsoRules_AddSvRightsOwner with
+  name = owner.name
+  info = svRightsOwnerInfo owner
+
+voteToAdd : Network -> SvRightsOwner -> Script (ContractId AddSvRightsOwnerInstruction)
+voteToAdd net owner = instructionRecordedBy net $ passVote net $ SRARC_AddSvRightsOwner (addChoiceFor owner)
+
+execute : Network -> Party -> ContractId AddSvRightsOwnerInstruction -> Script Attempt
+execute net svOperator instructionCid = do
+  openMiningRoundTriple <- DsoTestUtils.getOpenMiningRoundTriple net.app
+  attempt net svOperator $ \dsoRulesCid -> exerciseCmd dsoRulesCid DsoRules_ExecuteAddSvRightsOwnerInstruction with
+    instructionCid; openMiningRoundTriple; svOperator
+
+expire : Network -> Party -> ContractId AddSvRightsOwnerInstruction -> Script Attempt
+expire net svOperator instructionCid = attempt net svOperator $ \dsoRulesCid ->
+  exerciseCmd dsoRulesCid DsoRules_ExpireAddSvRightsOwnerInstruction with instructionCid; svOperator
+
+instructionExpiresAt : (Template i, HasEnsure i, HasField "expiresAt" i Time) => Network -> ContractId i -> Script Time
+instructionExpiresAt net instructionCid = do
+  Some instruction <- queryContractId net.app.dso instructionCid
+  pure instruction.expiresAt
+
+addAs : Network -> Party -> SvRightsOwner -> Script Attempt
+addAs net party owner = attempt net party $ \dsoRulesCid -> exerciseCmd dsoRulesCid (addChoiceFor owner)
+
+removeAs : Network -> Party -> Text -> Script Attempt
+removeAs net party name = attempt net party $ \dsoRulesCid -> exerciseCmd dsoRulesCid DsoRules_RemoveSvRightsOwner with name
+
+voteToRemove : Network -> Text -> Script ()
+voteToRemove net name = passVote net $ removeAction name
+
+removeAction : Text -> DsoRules_ActionRequiringConfirmation
+removeAction name = SRARC_RemoveSvRightsOwner DsoRules_RemoveSvRightsOwner with name
+
+voteToUpdate : Network -> Text -> Amulet.SvRightsOwnerInfo -> Amulet.SvRightsOwnerInfo -> Script (ContractId UpdateSvRightsOwnerInfoInstruction)
+voteToUpdate net name baseInfo newInfo = instructionRecordedBy net $ passVote net $
+  SRARC_UpdateSvRightsOwnerInfo DsoRules_UpdateSvRightsOwnerInfo with name; baseInfo; newInfo
+
+updateAs : Network -> Party -> Text -> Amulet.SvRightsOwnerInfo -> Amulet.SvRightsOwnerInfo -> Script Attempt
+updateAs net party name baseInfo newInfo = attempt net party $ \dsoRulesCid ->
+  exerciseCmd dsoRulesCid DsoRules_UpdateSvRightsOwnerInfo with name; baseInfo; newInfo
+
+executeUpdate : Network -> Party -> ContractId UpdateSvRightsOwnerInfoInstruction -> Script Attempt
+executeUpdate net svOperator instructionCid = do
+  openMiningRoundTriple <- DsoTestUtils.getOpenMiningRoundTriple net.app
+  attempt net svOperator $ \dsoRulesCid ->
+    exerciseCmd dsoRulesCid DsoRules_ExecuteUpdateSvRightsOwnerInfoInstruction with instructionCid; openMiningRoundTriple; svOperator
+
+updateRightsOwnerWeight : Network -> SvRightsOwner -> Int -> Script ()
+updateRightsOwnerWeight net owner weight = do
+  ownerCid <- svRightsOwnerCidFor net owner.name
+  current <- contractPayload net ownerCid
+  instruction <- voteToUpdate net owner.name current.info (withRewardWeight weight current.info)
+  executeUpdate net net.sv1.party instruction >>= shouldSucceed
+
+expireUpdate : Network -> Party -> ContractId UpdateSvRightsOwnerInfoInstruction -> Script Attempt
+expireUpdate net svOperator instructionCid = attempt net svOperator $ \dsoRulesCid ->
+  exerciseCmd dsoRulesCid DsoRules_ExpireUpdateSvRightsOwnerInfoInstruction with instructionCid; svOperator
+
+setBeneficiaries : Network -> SvRightsOwner -> [Amulet.BeneficiaryInfo] -> Script ()
+setBeneficiaries net owner beneficiaries = setBeneficiariesAs net owner.party owner beneficiaries >>= shouldSucceed
+
+setBeneficiariesAs : Network -> Party -> SvRightsOwner -> [Amulet.BeneficiaryInfo] -> Script Attempt
+setBeneficiariesAs net submitter owner beneficiaries = do
+  current <- svRightsOwnerCidFor net owner.name >>= contractPayload net
+  setBeneficiariesWith net submitter owner.name current.info (current.info with svNodeAssignments = fmap (\assignment -> assignment with beneficiaries) current.info.svNodeAssignments)
+
+setBeneficiariesWith : Network -> Party -> Text -> Amulet.SvRightsOwnerInfo -> Amulet.SvRightsOwnerInfo -> Script Attempt
+setBeneficiariesWith net submitter name baseInfo newInfo = attempt net submitter $ \dsoRulesCid ->
+  exerciseCmd dsoRulesCid DsoRules_UpdateSvRightsOwnerBeneficiaries with name; baseInfo; newInfo; rightsOwnerParty = submitter
+
+rotatePartyAs : Network -> Party -> SvRightsOwner -> Party -> Script Attempt
+rotatePartyAs net submitter owner newRightsOwnerParty = attempt net submitter $ \dsoRulesCid ->
+  exerciseCmd dsoRulesCid DsoRules_UpdateSvRightsOwnerParty with name = owner.name; newRightsOwnerParty; currentRightsOwnerParty = submitter
+
+offboardSvNodeOperator : Network -> Operator -> Script ()
+offboardSvNodeOperator net operator = passVote net $ SRARC_OffboardSv DsoRules_OffboardSv with sv = operator.party
+
+passVote : Network -> DsoRules_ActionRequiringConfirmation -> Script ()
+passVote net dsoAction = do
+  (_, rules) <- currentDsoRules net
+  DsoTestUtils.initiateAndAcceptVote net.app (Map.keys rules.svs) ARC_DsoRules with dsoAction
+
+openVote : Network -> DsoRules_ActionRequiringConfirmation -> Script (ContractId VoteRequest)
+openVote net dsoAction = DsoTestUtils.initiateAndCastVote net.app (svParties net) None ARC_DsoRules with dsoAction
+
+closeVoteAs : Network -> Party -> ContractId VoteRequest -> Script Attempt
+closeVoteAs net svOperator requestCid = do
+  amuletRulesCid <- amuletRules net
+  attempt net svOperator $ \dsoRulesCid -> exerciseCmd dsoRulesCid DsoRules_CloseVoteRequest with
+    requestCid; amuletRulesCid = Some amuletRulesCid; sv = Some svOperator
+
+confirmOnboarding : Network -> Party -> Text -> Int -> Script (ContractId SvOnboardingConfirmed)
+confirmOnboarding net candidate name rewardWeight = do
+  passVote net $ SRARC_ConfirmSvOnboarding DsoRules_ConfirmSvOnboarding with
+    newSvParty = candidate
+    newSvName = name
+    newParticipantId = name <> "-participant-id"
+    newSvRewardWeight = rewardWeight
+    reason = "migration test"
+  [(confirmation, _)] <- query @SvOnboardingConfirmed net.app.dso
+  pure confirmation
+
+completeOnboarding : Network -> Party -> ContractId SvOnboardingConfirmed -> Script Attempt
+completeOnboarding net candidate confirmation = do
+  [(earliestRoundCid, _), (middleRoundCid, _), (latestRoundCid, _)] <- getActiveOpenRoundsSorted net.app.dso
+  amuletRulesCid <- amuletRules net
+  attempt net candidate $ \dsoRulesCid -> exerciseCmd dsoRulesCid DsoRules_AddConfirmedSv with
+    sv = candidate
+    svOnboardingConfirmedCid = confirmation
+    earliestRoundCid
+    middleRoundCid
+    latestRoundCid
+    amuletRulesCid
+
+withTwoSvRightsOwners : (Network -> SvRightsOwner -> Script ()) -> Script ()
+withTwoSvRightsOwners test = withOnLedgerWeights $ \net -> do
+  newcomer <- newSvRightsOwner "newcomer" net.sv2
+  addSvRightsOwner net newcomer
+  test net newcomer
+
+instructionRecordedBy : forall i. (Template i, HasEnsure i) => Network -> Script () -> Script (ContractId i)
+instructionRecordedBy net governanceStep = do
+  let pendingInstructions = map fst <$> query @i net.app.dso
+  before <- pendingInstructions
+  governanceStep
+  after <- pendingInstructions
+  case [instructionCid | instructionCid <- after, instructionCid `notElem` before] of
+    [instructionCid] -> pure instructionCid
+    _ -> fail "expected exactly one instruction to be recorded"
+
+addSvRightsOwner : Network -> SvRightsOwner -> Script ()
+addSvRightsOwner net owner = voteToAdd net owner >>= execute net net.sv1.party >>= shouldSucceed
+
+migrationRequestedFor
+  : Network -> TextMap.TextMap Amulet.SvRightsOwnerInfo -> Script (ContractId MigrateToOnLedgerSvRightsOwnersInstruction)
+migrationRequestedFor net owners = instructionRecordedBy net $ passVote net $
+  SRARC_MigrateToOnLedgerSvRightsOwners DsoRules_MigrateToOnLedgerSvRightsOwners with svRightsOwners = owners
+
+requestMigration : Network -> TextMap.TextMap Amulet.SvRightsOwnerInfo -> Script Attempt
+requestMigration net owners = attempt net net.app.dso $ \dsoRulesCid ->
+  exerciseCmd dsoRulesCid DsoRules_MigrateToOnLedgerSvRightsOwners with svRightsOwners = owners
+
+updateLegacyWeight : Network -> Party -> Int -> Script Attempt
+updateLegacyWeight net svParty newRewardWeight = attempt net net.app.dso $ \dsoRulesCid ->
+  exerciseCmd dsoRulesCid DsoRules_UpdateSvRewardWeight with svParty; newRewardWeight
+
+migrate
+  : Network -> ContractId MigrateToOnLedgerSvRightsOwnersInstruction -> TextMap.TextMap (ContractId SvRewardState) -> Script Attempt
+migrate net instructionCid rewardStates =
+  attempt net net.sv1.party $ \dsoRulesCid -> exerciseCmd dsoRulesCid DsoRules_ExecuteMigrateToOnLedgerSvRightsOwnersInstruction with
+    instructionCid; svOperatorRewardStateCids = rewardStates; svOperator = net.sv1.party
+
+migrateDefault : Network -> Script ()
+migrateDefault net = do
+  owners <- svRightsOwnerInfosFromOperators net.app
+  instruction <- migrationRequestedFor net owners
+  rewardStates <- rewardStatesForSvOperators net
+  migrate net instruction rewardStates >>= shouldSucceed
+
+purge : Network -> Text -> ContractId SvRewardState -> Script Attempt
+purge net name rewardStateCid = attempt net net.sv1.party $ \dsoRulesCid ->
+  exerciseCmd dsoRulesCid DsoRules_PurgeStaleSvRewardStates with offboardedSvRewardStateCids = TextMap.fromList [(name, rewardStateCid)]; sv = Some net.sv1.party
+
+expireMigration : Network -> Party -> ContractId MigrateToOnLedgerSvRightsOwnersInstruction -> Script Attempt
+expireMigration net svOperator instructionCid = attempt net svOperator $ \dsoRulesCid ->
+  exerciseCmd dsoRulesCid DsoRules_ExpireMigrateToOnLedgerSvRightsOwnersInstruction with instructionCid; svOperator
+
+rewardCoupon : Network -> Text -> Text -> Text -> Script Attempt
+rewardCoupon net mapKey ownerName rewardStateName = do
+  (openRoundCid, _) <- last <$> AmuletScripts.getOpenRoundsSorted net.app
+  [(svRightsOwnerCid, owner)] <- queryFilter @Amulet.SvRightsOwner net.app.dso (\owner -> owner.name == ownerName)
+  svRewardStateCid <- svRewardStateCidFor net rewardStateName
+  (_, dsoRules) <- currentDsoRules net
+  [svOperator] <- pure [party | (party, info) <- Map.toList dsoRules.svs, info.name == (onlySvNodeAssignment owner.info).svNodeName]
+  mintWith net svOperator openRoundCid $ TextMap.fromList [(mapKey, (svRightsOwnerCid, svRewardStateCid))]
+
+addOwnerNamed : Network -> Text -> Script ()
+addOwnerNamed net name = addSvRightsOwner net SvRightsOwner with
+  name; party = net.sv2.party; hostedBy = (net.sv2 with name); rewardWeight = tier2RewardWeight; beneficiaries = []; defaultBeneficiary = net.sv2.party

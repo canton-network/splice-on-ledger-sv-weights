@@ -720,6 +720,7 @@ class AppActivityComputationTest extends AnyWordSpec with BaseTest {
       ),
       Collections.emptyMap(),
       true,
+      Optional.empty(),
     )
   }
 

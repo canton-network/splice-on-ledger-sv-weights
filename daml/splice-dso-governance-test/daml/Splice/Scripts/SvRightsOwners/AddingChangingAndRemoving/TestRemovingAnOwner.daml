@@ -1,0 +1,78 @@
+-- Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+module Splice.Scripts.SvRightsOwners.AddingChangingAndRemoving.TestRemovingAnOwner where
+
+import qualified DA.TextMap as TextMap
+
+import Splice.DSO.SvState (RewardState(..))
+
+import Splice.Scripts.SvRightsOwners.Util.Fixture
+import Splice.Scripts.SvRightsOwners.Util.Governance
+import Splice.Scripts.SvRightsOwners.Util.Rewards (mintThrough)
+import Splice.Scripts.Util (getOpenRoundsSorted, runNextIssuance)
+
+test_shouldRemoveTheSvRightsOwnerButNeverTheLastOne = withOnLedgerWeights $ \net -> do
+  removeAs net net.app.dso net.genesisOwner.name >>= shouldBeRejected "There is more than one SV rights owner"
+
+  newcomer <- newSvRightsOwner "newcomer" net.sv2
+  addSvRightsOwner net newcomer
+  removeAs net net.app.dso "no-such-owner" >>= shouldBeRejected "SV rights owner \"no-such-owner\" exists"
+  removeAs net net.app.dso "SV1" >>= shouldBeRejected "SV rights owner \"SV1\" exists"
+  removeAs net net.app.dso net.sv2.name >>= shouldBeRejected "SV rights owner \"sv2\" exists"
+  genesisRemoval <- openVote net $ removeAction net.genesisOwner.name
+  newcomerRemoval <- openVote net $ removeAction newcomer.name
+  closeVoteAs net net.sv1.party genesisRemoval >>= shouldSucceed
+  closeVoteAs net net.sv1.party newcomerRemoval >>= shouldBeRejected "There is more than one SV rights owner"
+
+  expectActive net newcomerRemoval
+  svRightsOwners net `shouldReturn` [newcomer]
+  svRightsOwnerNamesInDsoRules net `shouldReturn` [newcomer.name]
+  svRewardStateNames net `shouldReturn` [newcomer.name]
+
+test_shouldRejectClosingTheSecondRemovalVoteForTheSameSvRightsOwner = withTwoSvRightsOwners $ \net newcomer -> do
+  firstVote <- openVote net $ removeAction newcomer.name
+  secondVote <- openVote net $ removeAction newcomer.name
+
+  setBeneficiaries net newcomer newcomer.beneficiaries
+  newcomerCid <- svRightsOwnerCidFor net newcomer.name
+  newcomerState <- svRewardStateCidFor net newcomer.name
+  closeVoteAs net net.sv3.party firstVote >>= shouldSucceed
+  closeVoteAs net net.sv1.party secondVote >>= shouldBeRejected "SV rights owner \"newcomer\" exists"
+
+  expectArchived net firstVote
+  expectActive net secondVote
+  expectArchived net newcomerCid
+  expectArchived net newcomerState
+  svRightsOwners net `shouldReturn` [net.genesisOwner]
+  svRightsOwnerNamesInDsoRules net `shouldReturn` [net.genesisOwner.name]
+  svRewardStateNames net `shouldReturn` [net.genesisOwner.name]
+  svNodeOperators net `shouldReturn` [net.sv1, net.sv2, net.sv3, net.sv4]
+
+test_shouldAllowReAddingARemovedSvRightsOwnerUnderTheSameName = withTwoSvRightsOwners $ \net newcomer -> do
+  let base = svRightsOwnerInfo newcomer
+      atSv4 = base with svNodeAssignments = TextMap.insert "assignment-2" ((onlySvNodeAssignment base) with svNodeName = net.sv4.name) base.svNodeAssignments
+  voteToUpdate net newcomer.name base atSv4 >>= executeUpdate net net.sv1.party >>= shouldSucceed
+  svRewardStateNames net `shouldReturn` [newcomer.name, newcomer.name, net.genesisOwner.name]
+
+  voteToRemove net newcomer.name
+  svRewardStateNames net `shouldReturn` [net.genesisOwner.name]
+
+  [_, (_, latestUsableRound)] <- getOpenRoundsSorted net.app
+  readded <- newSvRightsOwner newcomer.name net.sv3
+  addSvRightsOwner net readded
+
+  svRightsOwners net `shouldReturn` [readded, net.genesisOwner]
+  svRewardStateNames net `shouldReturn` [readded.name, net.genesisOwner.name]
+  rewardStateOf net readded `shouldReturn` RewardState with
+    lastRoundCollected = latestUsableRound.round -- so the first round it can collect is latestUsableRound + 1
+    numRoundsCollected = 0
+    numRoundsMissed = 0
+    numCouponsIssued = 0
+
+  mintThrough net net.sv3 readded.name >>= shouldBeRejected "is greater than the last round a reward has been received for"
+  runNextIssuance net.app
+  mintThrough net net.sv3 readded.name >>= shouldSucceed
+
+test_shouldRefuseRemovingAnSvRightsOwnerUnderLegacyWeightManagement = withLegacyWeights $ \net ->
+  removeAs net net.app.dso net.genesisOwner.name >>= shouldBeRejected "svRightsOwners are tracked on-ledger"

@@ -1,0 +1,74 @@
+-- Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+module Splice.Scripts.SvRightsOwners.AddingChangingAndRemoving.TestAddingAnOwner where
+
+import DA.Time (addRelTime)
+
+import Daml.Script
+
+import Splice.DSO.SvState (RewardState(..))
+import Splice.DSO.Instruction (AddSvRightsOwnerInstruction(..))
+
+import Splice.Scripts.SvRightsOwners.Util.Fixture
+import Splice.Scripts.SvRightsOwners.Util.Governance
+import Splice.Scripts.SvRightsOwners.Util.Rewards (mintThrough)
+import Splice.Scripts.Util (getOpenRoundsSorted, runNextIssuance)
+
+test_shouldAddAnSvRightsOwnerThatFirstCollectsInTheNextRound = withOnLedgerWeights $ \net -> do
+  newcomer <- newSvRightsOwner "newcomer" net.sv2
+  let unknownOperator = Operator with name = "no-such-operator"; party = net.sv2.party
+  addAs net net.app.dso (newcomer with hostedBy = unknownOperator) >>= shouldBeRejected "SV rights owner's node operator must exist"
+  addAs net net.app.dso (newcomer with name = net.genesisOwner.name) >>= shouldBeRejected "SV rights owner \"sv1\" does not exist"
+  addAs net net.app.dso (newcomer with rewardWeight = -1) >>= shouldBeRejected "SV rights owner's reward weight is non-negative"
+  votedAt <- getTime
+  (_, rules) <- currentDsoRules net
+
+  instruction <- voteToAdd net newcomer
+
+  contractPayload net instruction `shouldReturn` AddSvRightsOwnerInstruction with
+    dso = net.app.dso; name = newcomer.name; info = svRightsOwnerInfo newcomer; expiresAt = addRelTime votedAt rules.config.actionConfirmationTimeout
+  svRightsOwners net `shouldReturn` [net.genesisOwner]
+
+  stranger <- allocateParty "stranger"
+  execute net stranger instruction >>= shouldBeRejected "SV party is an actual SV"
+  [_, (_, latestUsableRound)] <- getOpenRoundsSorted net.app
+  execute net net.sv3.party instruction >>= shouldSucceed
+
+  expectArchived net instruction
+  svRightsOwners net `shouldReturn` [newcomer, net.genesisOwner]
+  svRightsOwnerNamesInDsoRules net `shouldReturn` [newcomer.name, net.genesisOwner.name]
+  rewardStateOf net newcomer `shouldReturn` RewardState with
+    lastRoundCollected = latestUsableRound.round; numRoundsCollected = 0; numRoundsMissed = 0; numCouponsIssued = 0
+
+  mintThrough net net.sv2 newcomer.name >>= shouldBeRejected "is greater than the last round a reward has been received for"
+  runNextIssuance net.app
+  mintThrough net net.sv2 newcomer.name >>= shouldSucceed
+
+  unpaid <- (\owner -> owner with rewardWeight = 0) <$> newSvRightsOwner "unpaid" net.sv3
+  addSvRightsOwner net unpaid
+  svRightsOwners net `shouldReturn` [newcomer, net.genesisOwner, unpaid]
+
+test_shouldExecuteOnlyOneAdditionPerNameAndOnlyBeforeTheDeadline = withOnLedgerWeights $ \net -> do
+  newcomer <- newSvRightsOwner "newcomer" net.sv2
+  firstInstruction <- voteToAdd net newcomer
+  secondInstruction <- voteToAdd net newcomer
+  latecomerInstruction <- newSvRightsOwner "latecomer" net.sv3 >>= voteToAdd net
+  stranger <- allocateParty "stranger"
+
+  execute net net.sv1.party firstInstruction >>= shouldSucceed
+  execute net net.sv2.party secondInstruction >>= shouldBeRejected "SV rights owner \"newcomer\" does not exist"
+  expire net stranger secondInstruction >>= shouldBeRejected "SV party is an actual SV"
+  expire net net.sv1.party secondInstruction >>= shouldBeRejected "Ledger time is strictly before deadline 'addSvRightsOwnerInstruction.expiresAt'"
+
+  instructionExpiresAt net latecomerInstruction >>= setTime
+  execute net net.sv1.party latecomerInstruction >>= shouldBeRejected "Ledger time is at or past deadline 'addSvRightsOwnerInstruction.expiresAt'"
+  expire net net.sv1.party secondInstruction >>= shouldSucceed
+
+  expectArchived net secondInstruction
+  svRightsOwners net `shouldReturn` [newcomer, net.genesisOwner]
+
+test_shouldRefuseAddingAnSvRightsOwnerUnderLegacyWeightManagement = withLegacyWeights $ \net -> do
+  newcomer <- newSvRightsOwner "newcomer" net.sv2
+
+  addAs net net.app.dso newcomer >>= shouldBeRejected "svRightsOwners are tracked on-ledger"

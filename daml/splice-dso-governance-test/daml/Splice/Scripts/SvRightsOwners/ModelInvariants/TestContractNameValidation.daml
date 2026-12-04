@@ -1,0 +1,36 @@
+-- Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | Choices reject contracts supplied under the wrong name.
+module Splice.Scripts.SvRightsOwners.ModelInvariants.TestContractNameValidation where
+
+import Splice.Scripts.SvRightsOwners.Util.Fixture
+import Splice.Scripts.SvRightsOwners.Util.Governance
+import Splice.Scripts.Util (runNextIssuance)
+
+test_shouldRejectMigrationWithAReusedRewardState = withLegacyWeights $ \net -> do
+  instruction <- migrationRequestedFor net =<< svRightsOwnerInfosFromOperators net.app
+  rewardStates <- rewardStatesForSvOperators net
+
+  swapRewardStateNames net rewardStates >>= migrate net instruction >>= shouldBeRejected contractNameMismatch
+  migrate net instruction rewardStates >>= shouldSucceed
+
+test_shouldRejectRewardCouponWithAnOwnerNamedForAnotherKey = withOnLedgerWeights $ \net -> do
+  addOwnerNamed net "sv2"
+  runNextIssuance net.app -- an added owner first collects in latestUsableRound + 1
+
+  rewardCoupon net "sv1" "sv2" "sv1" >>= shouldBeRejected contractNameMismatch
+  rewardCoupon net "sv2" "sv2" "sv2" >>= shouldSucceed
+
+test_shouldRejectRewardCouponWithARewardStateNamedForAnotherKey = withOnLedgerWeights $ \net -> do
+  addOwnerNamed net "sv2"
+
+  rewardCoupon net "sv1" "sv1" "sv2" >>= shouldBeRejected contractNameMismatch
+  rewardCoupon net "sv1" "sv1" "sv1" >>= shouldSucceed
+
+test_shouldRejectRewardCouponWithTheWrongMapKey = withOnLedgerWeights $ \net -> do
+  addOwnerNamed net "sv2"
+  runNextIssuance net.app -- an added owner first collects in latestUsableRound + 1
+
+  rewardCoupon net "sv1" "sv2" "sv2" >>= shouldBeRejected contractNameMismatch
+  rewardCoupon net "sv2" "sv2" "sv2" >>= shouldSucceed

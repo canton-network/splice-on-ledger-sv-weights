@@ -6,8 +6,10 @@
 module Splice.DSO.Instruction where
 
 import DA.Assert (assertDeadlineExceeded)
+import DA.TextMap (TextMap)
 
 import Splice.Amulet (FeaturedAppRight_UpdateConfig)
+import Splice.Amulet.SvRightsOwner (SvRightsOwnerInfo)
 import Splice.Types
 import Splice.Util
 
@@ -56,3 +58,38 @@ template UnclaimedRewardsBurnInstruction with
 
 instance HasCheckedFetch UnclaimedRewardsBurnInstruction ForDso where
   contractGroupId UnclaimedRewardsBurnInstruction {..} = ForDso with dso
+
+template MigrateToOnLedgerSvRightsOwnersInstruction with
+    dso : Party
+    svRightsOwners : TextMap SvRightsOwnerInfo
+      -- ^ The complete set of SV rights owners, keyed by their name.
+    expiresAt : Time
+      -- ^ When this contract can be archived.
+  where
+    signatory dso
+
+instance HasCheckedFetch MigrateToOnLedgerSvRightsOwnersInstruction ForDso where
+  contractGroupId instr = ForDso instr.dso
+
+template AddSvRightsOwnerInstruction with
+    dso : Party
+    name : Text -- ^ The name of the SV rights owner to add.
+    info : SvRightsOwnerInfo -- ^ The information of the SV rights owner to add.
+    expiresAt : Time -- ^ When this contract can be archived.
+  where
+    signatory dso
+
+instance HasCheckedFetch AddSvRightsOwnerInstruction ForDso where
+  contractGroupId instr = ForDso instr.dso
+
+template UpdateSvRightsOwnerInfoInstruction with
+    dso : Party
+    name : Text -- ^ The name of the SV rights owner to update.
+    baseInfo : SvRightsOwnerInfo -- ^ The info that the vote was created against.
+    newInfo : SvRightsOwnerInfo -- ^ The target info; only fields that differ from `baseInfo` are updated.
+    expiresAt : Time -- ^ When this contract can be archived.
+  where
+    signatory dso
+
+instance HasCheckedFetch UpdateSvRightsOwnerInfoInstruction ForDso where
+  contractGroupId instr = ForDso instr.dso
