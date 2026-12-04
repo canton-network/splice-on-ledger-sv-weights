@@ -304,8 +304,13 @@ class BftScanConnectionTest
         status = "Ok",
         roundNumber = round,
         totalAppActivityWeight = totalAppActivityWeight,
+        totalAssetActivityWeight = 0L,
         activePartiesCount = activePartiesCount,
         activityRecordsCount = activityRecordsCount,
+        totalAppRewardFromAppActivity = "0",
+        totalAppRewardFromAssetActivity = "0",
+        issuancePerFeaturedAppActivity = "0",
+        issuancePerFeaturedAssetActivity = "0",
         totalAppRewardMintingAllowance = "0",
         totalAppRewardThresholded = "0",
         totalAppRewardUnclaimed = "0",
@@ -1049,7 +1054,7 @@ class BftScanConnectionTest
   "BftScanConnection for bulk storage listing" should {
     val availableAt = ctime(2)
     val page = BulkStorageObjects.UpdateObjectsPage(
-      Seq(ObjectKeyAndChecksum("s/updates_compact_json_0.zstd", "checksum-0")),
+      Seq(ObjectKeyAndChecksum("s/updates_ledger_api_json_0.zstd", "checksum-0")),
       None,
     )
 
@@ -1085,7 +1090,7 @@ class BftScanConnectionTest
         availableAt,
         10,
         availableAt,
-        ScanStorageConfig.Encoding.CompactJson,
+        ScanStorageConfig.Encoding.LedgerApiJson,
       )
 
     "list from the scans that committed the objects up to the given time, and return them" in {

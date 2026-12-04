@@ -31,26 +31,6 @@ import {
 } from './physicalSynchronizerConfig';
 import { CatchupTestSchema } from './testing';
 
-const SvCometbftConfigSchema = z
-  .object({
-    nodeId: z.string().optional(),
-    validatorKeyAddress: z.string().optional(),
-    // defaults to {svName}-cometbft-keys if not set
-    keysGcpSecret: z.string().optional(),
-    enableStateSync: z.boolean().optional(),
-    resources: K8sResourceSchema,
-    mempool: z
-      .object({
-        size: z.number().optional(),
-        deduplicationCacheSize: z.number().optional(),
-        ttlSeconds: z.number().optional(),
-      })
-      .optional(),
-    // Ad-hoc Helm values to be merged (nested) into the values passed to the splice-cometbft chart.
-    // Values provided here override values computed by pulumi for the same nested key.
-    additionalHelmValues: z.record(z.string(), z.any()).optional(),
-  })
-  .strict();
 const CantonPruningSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -88,8 +68,6 @@ const SvAppConfigSchema = z
     auth0: Auth0ConfigSchema.optional(),
     // defaults to {svName}-id if not set
     svIdKeyGcpSecret: z.string().optional(),
-    // defaults to {svName}-cometbft-governance-key if not set
-    cometBftGovernanceKeyGcpSecret: z.string().optional(),
     permissionedSynchronizer: z.boolean().optional(),
     // Map of package name -> list of versions to explicitly unvet
     additionalPackagesToUnvet: z.record(z.string(), z.array(z.string())).optional(),
@@ -105,17 +83,26 @@ export type BulkStorageConfig = z.infer<typeof BulkStorageConfigSchema>;
 // 1. Extract ScanBigQueryConfigSchema to validate all Datastream settings.
 //    All new fields are optional to ensure existing deployments do not fail parsing.
 const SECONDS_PER_DAY = 24 * 3600;
+// The legacy Datastream's dataFreshness on prod-like clusters, which
+// becomes its tables' max_staleness when it creates them. Existing
+// tables must be altered by hand, see
+// https://github.com/canton-network/splice/issues/2011
+export const LEGACY_DATASTREAM_DATA_FRESHNESS_SECONDS = 4 * 3600;
 export const ScanBigQueryConfigSchema = z
   .object({
     dataset: z.string(),
     prefix: z.string(),
-    functionsDataset: z.string().optional(),
-    silverDataset: z.string().optional(),
-    goldDataset: z.string().optional(),
     enableLegacyDatastream: z.boolean().default(true),
-    enableStagProdDatastream: z.boolean().default(false),
+    enableStagProdDatastream: z.boolean().default(true),
     legacyDesiredState: z.enum(['RUNNING', 'PAUSED']).default('RUNNING'),
     stagProdDesiredState: z.enum(['RUNNING', 'PAUSED']).default('RUNNING'),
+    // Alert when a legacy Datastream table's max_staleness is below this,
+    // e.g. when it was lowered for debugging and not raised again.
+    legacyMinSafeStalenessSeconds: z
+      .number()
+      .int()
+      .positive()
+      .default(LEGACY_DATASTREAM_DATA_FRESHNESS_SECONDS),
     retentionPeriodSeconds: z
       .number()
       .min(3 * SECONDS_PER_DAY, {
@@ -157,8 +144,6 @@ const SvValidatorAppConfigSchema = z
     resources: K8sResourceSchema,
   })
   .and(ValidatorAppConfigSchema);
-// https://docs.cometbft.com/main/explanation/core/running-in-production
-const CometbftLogLevelSchema = z.enum(['info', 'error', 'debug', 'none']);
 // things here are declared optional even when they aren't, to allow partial overrides of defaults
 // TODO(DACH-NY/canton-network-internal#4859) the above is no longer true since defaults were removed.
 //   We should remove .optional() from required fields.
@@ -166,7 +151,6 @@ const SingleSvConfigSchema = z
   .object({
     publicName: z.string().optional(),
     subdomain: z.string().optional(),
-    cometbft: SvCometbftConfigSchema.optional(),
     participant: SvParticipantConfigSchema.optional(),
     sequencer: SvSequencerConfigSchema.prefault({}),
     mediator: SvMediatorConfigSchema.prefault({}),
@@ -178,11 +162,6 @@ const SingleSvConfigSchema = z
     validatorApp: SvValidatorAppConfigSchema.optional(),
     pruning: z
       .object({
-        cometbft: z
-          .object({
-            retainBlocks: z.number(),
-          })
-          .optional(),
         sequencer: z
           .object({
             enabled: z.boolean().optional(),
@@ -207,8 +186,6 @@ const SingleSvConfigSchema = z
         // Falls back to `apiRequestLogLevel` when not specified
         cantonApiRequestLogLevel: LogLevelSchema.optional(),
         cantonAsync: z.boolean().default(false),
-        cometbftLogLevel: CometbftLogLevelSchema.optional(),
-        cometbftExtraLogLevelFlags: z.string().optional(),
       })
       .optional(),
     periodicSnapshots: z.object({ topology: TopologySnapshotSchema.optional() }).optional(),

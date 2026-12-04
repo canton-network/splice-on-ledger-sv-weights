@@ -1,6 +1,10 @@
 // Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
-import { clusterSubConfig, SplicePostgresSchema } from '@canton-network/splice-pulumi-common';
+import {
+  clusterSubConfig,
+  defaultPostgresImage,
+  SplicePostgresSchema,
+} from '@canton-network/splice-pulumi-common';
 import { CloudArmorConfigSchema } from '@canton-network/splice-pulumi-common/src/config/cloudArmorConfig';
 import { z } from 'zod';
 
@@ -86,6 +90,7 @@ const MuteTimeWindowSchema = z.object({
 const MuteTimeIntervalSchema = z.array(
   z.object({
     name: z.string(),
+    prometheus: z.boolean().default(false),
     objectMatchers: z.array(z.tuple([z.string(), z.string(), z.string()])),
     timeWindows: z.array(MuteTimeWindowSchema),
   })
@@ -94,7 +99,9 @@ const MuteTimeIntervalSchema = z.array(
 const MonitoringConfigSchema = z
   .object({
     enableGrafanaServiceAccountToken: z.boolean(),
-    grafanaPostgres: SplicePostgresSchema.default({ deployment: 'legacy-helm-chart' }),
+    grafanaPostgres: SplicePostgresSchema.default({
+      postgresImage: defaultPostgresImage,
+    }),
     alerting: z.object({
       enableNoDataAlerts: z.boolean(),
       // routes more alerts than just "mining rounds are not advancing" to #team-canton-network-high-prio-prod-alerts
@@ -143,9 +150,6 @@ const MonitoringConfigSchema = z
         }),
         cloudSql: z.object({
           maintenance: z.boolean(),
-        }),
-        cometbft: z.object({
-          expectedMaxBlocksPerSecond: z.number(),
         }),
         loadTester: z.object({
           minRate: z.number(),
@@ -219,7 +223,7 @@ const MonitoringConfigSchema = z
           .default({ enabled: false }),
         globalSynchronizerHealth: z.object({
           // Fraction (0-1) of sequenced confirmation requests that were discarded
-          // (i.e., never processed by the mediator, e.g. due to CometBFT replays)
+          // (i.e., never processed by the mediator)
           // above which the alert fires.
           discardedConfirmationRequestsThreshold: z.number(),
           // Fraction (0-1) of confirmation requests that failed (as observed by the
@@ -243,6 +247,13 @@ const MonitoringConfigSchema = z
   .strict();
 
 export const monitoringConfig = MonitoringConfigSchema.parse(clusterSubConfig('monitoring'));
+
+export const grafanaMuteTimeIntervals = monitoringConfig.alerting.muteTimeIntervals.filter(
+  i => !i.prometheus
+);
+export const prometheusMuteTimeIntervals = monitoringConfig.alerting.muteTimeIntervals.filter(
+  i => i.prometheus
+);
 
 export type GcpQuotaAlertsConfig = z.infer<typeof GcpQuotasConfigSchema>;
 

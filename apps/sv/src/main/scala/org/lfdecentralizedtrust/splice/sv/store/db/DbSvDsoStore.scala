@@ -5,7 +5,7 @@ package org.lfdecentralizedtrust.splice.sv.store.db
 
 import com.digitalasset.canton.tracing.TraceContext
 
-import org.lfdecentralizedtrust.splice.store.db.DbMultiDomainAcsStore
+import org.lfdecentralizedtrust.splice.store.db.{DbMultiDomainAcsStore, DbUnavailablePartiesStore}
 
 import cats.data.OptionT
 import cats.implicits.*
@@ -45,6 +45,7 @@ import org.lfdecentralizedtrust.splice.store.db.AcsQueries.{AcsStoreId, SelectFr
 import org.lfdecentralizedtrust.splice.store.db.{
   AcsJdbcTypes,
   AcsQueries,
+  SingleSynchronizerAcsQueries,
   AcsTables,
   DbAppStore,
   StoreDescriptor,
@@ -69,6 +70,7 @@ import com.digitalasset.canton.resource.DbStorage
 import com.digitalasset.canton.resource.DbStorage.Implicits.BuilderChain.toSQLActionBuilderChain
 import com.digitalasset.canton.topology.{ParticipantId, PartyId, SynchronizerId}
 import io.grpc.Status
+import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.instruction.FeaturedAppConfigUpdateInstruction
 import org.lfdecentralizedtrust.splice.config.IngestionConfig
 import org.lfdecentralizedtrust.splice.store.db.AcsJdbcTypes.StoreMemberId
 import slick.jdbc.GetResult
@@ -88,6 +90,7 @@ object DbSvDsoStore {
       outerLoggerFactory: NamedLoggerFactory,
       retryProvider: RetryProvider,
       domainMigrationId: Long,
+      synchronizerId: SynchronizerId,
       participantId: ParticipantId,
       ingestionConfig: IngestionConfig,
       acsStoreDescriptorUserVersion: Option[Long] = None,
@@ -111,6 +114,7 @@ object DbSvDsoStore {
           outerLoggerFactory = outerLoggerFactory,
           retryProvider = retryProvider,
           domainMigrationId = domainMigrationId,
+          synchronizerId = synchronizerId,
           participantId = participantId,
           ingestionConfig = ingestionConfig,
           storeIds,
@@ -151,6 +155,7 @@ class DbSvDsoStore private (
     override protected val outerLoggerFactory: NamedLoggerFactory,
     override protected val retryProvider: RetryProvider,
     val domainMigrationId: Long,
+    synchronizerId: SynchronizerId,
     participantId: ParticipantId,
     ingestionConfig: IngestionConfig,
     storeIds: DbMultiDomainAcsStore.StoreIds,
@@ -168,11 +173,12 @@ class DbSvDsoStore private (
         DbSvDsoStore.acsStoreDescriptor(key, participantId, acsStoreDescriptorUserVersion),
       storeIds = storeIds,
       migrationId = domainMigrationId,
+      synchronizerId = synchronizerId,
       ingestionConfig = ingestionConfig,
     )
     with SvDsoStore
     with AcsTables
-    with AcsQueries
+    with SingleSynchronizerAcsQueries
     with AcsJdbcTypes
     with DbVotesAcsStoreQueryBuilder
     with LimitHelpers {
@@ -183,7 +189,7 @@ class DbSvDsoStore private (
   val dsoStoreMetrics = new DbSvDsoStoreMetrics(retryProvider.metricsFactory)
 
   override def handleIngestionSummary(summary: IngestionSummary): Unit = {
-    summary.ingestedCreatedEvents.foreach { ev =>
+    (summary.ingestedCreatedEvents ++ summary.ingestedAssignEvents).foreach { ev =>
       Contract.fromCreatedEvent(splice.round.OpenMiningRound.COMPANION)(ev).foreach { round =>
         dsoStoreMetrics.latestOpenMiningRound.updateValue(round.payload.round.number)
       }
@@ -319,9 +325,9 @@ class DbSvDsoStore private (
             acsStoreId,
             domainMigrationId,
             Confirmation.COMPANION,
-            where = sql"""action_requiring_confirmation = ${payloadJsonFromDefinedDataType(
-                action
-              )}""",
+            where = DsoTables.HashIndexedColumns.actionRequiringConfirmation.equalTo(
+              payloadJsonFromDefinedDataType(action)
+            ),
             orderLimit = sql"""limit ${sqlLimit(limit)}""",
           ),
           "listConfirmations",
@@ -345,9 +351,9 @@ class DbSvDsoStore private (
             acsStoreId,
             domainMigrationId,
             Confirmation.COMPANION,
-            where = sql"""
-                confirmer = $confirmer
-                and action_requiring_confirmation = ${payloadJsonFromDefinedDataType(action)}""",
+            where =
+              (sql"""confirmer = $confirmer and """ ++ DsoTables.HashIndexedColumns.actionRequiringConfirmation
+                .equalTo(payloadJsonFromDefinedDataType(action))).toActionBuilder,
             orderLimit = sql"""limit ${sqlLimit(limit)}""",
           ),
           "listConfirmations",
@@ -407,7 +413,7 @@ class DbSvDsoStore private (
   )(implicit
       tc: TraceContext
   ): Future[Seq[Contract[AppRewardCoupon.ContractId, AppRewardCoupon]]] =
-    listRewardCouponsOnDomain(AppRewardCoupon.COMPANION, round, synchronizerId, limit)
+    listRewardCouponsOnDomain(AppRewardCoupon.COMPANION, round, limit)
 
   override def sumAppRewardCouponsOnDomain(round: Long, synchronizerId: SynchronizerId)(implicit
       tc: TraceContext
@@ -418,7 +424,6 @@ class DbSvDsoStore private (
               sum(case app_reward_is_featured when true then 0 else reward_amount end)""",
       PackageQualifiedName.fromJavaCodegenCompanion(AppRewardCoupon.COMPANION),
       round,
-      synchronizerId,
     )
   } yield sums.headOption
     .map { case (featured, unfeatured) =>
@@ -433,7 +438,7 @@ class DbSvDsoStore private (
   )(implicit
       tc: TraceContext
   ): Future[Seq[Contract[ValidatorRewardCoupon.ContractId, ValidatorRewardCoupon]]] =
-    listRewardCouponsOnDomain(ValidatorRewardCoupon.COMPANION, round, synchronizerId, limit)
+    listRewardCouponsOnDomain(ValidatorRewardCoupon.COMPANION, round, limit)
 
   override def sumValidatorRewardCouponsOnDomain(round: Long, synchronizerId: SynchronizerId)(
       implicit tc: TraceContext
@@ -442,7 +447,6 @@ class DbSvDsoStore private (
       sql"select sum(reward_amount)",
       PackageQualifiedName.fromJavaCodegenCompanion(ValidatorRewardCoupon.COMPANION),
       round,
-      synchronizerId,
     ).map(_.headOption.flatten.getOrElse(BigDecimal(0)))
 
   override def listValidatorFaucetCouponsOnDomain(
@@ -452,7 +456,7 @@ class DbSvDsoStore private (
   )(implicit
       tc: TraceContext
   ): Future[Seq[Contract[ValidatorFaucetCoupon.ContractId, ValidatorFaucetCoupon]]] =
-    listRewardCouponsOnDomain(ValidatorFaucetCoupon.COMPANION, round, synchronizerId, limit)
+    listRewardCouponsOnDomain(ValidatorFaucetCoupon.COMPANION, round, limit)
 
   override def listValidatorLivenessActivityRecordsOnDomain(
       round: Long,
@@ -466,7 +470,6 @@ class DbSvDsoStore private (
     listRewardCouponsOnDomain(
       ValidatorLivenessActivityRecord.COMPANION,
       round,
-      synchronizerId,
       limit,
     )
 
@@ -477,7 +480,7 @@ class DbSvDsoStore private (
   )(implicit
       tc: TraceContext
   ): Future[Seq[Contract[SvRewardCoupon.ContractId, SvRewardCoupon]]] =
-    listRewardCouponsOnDomain(SvRewardCoupon.COMPANION, round, synchronizerId, limit)
+    listRewardCouponsOnDomain(SvRewardCoupon.COMPANION, round, limit)
 
   override protected def listClosedMiningRoundsWithoutCouponsOnDomain(
       domain: SynchronizerId,
@@ -508,7 +511,6 @@ class DbSvDsoStore private (
                   and rc.template_id_qualified_name = ${pqn.qualifiedName}
                   and rc.reward_round = cr.mining_round
                   and rc.reward_party is not null
-                  and rc.assigned_domain = $domain
               )"""
       }
       .reduce((a, b) => (a ++ b).toActionBuilder)
@@ -524,7 +526,6 @@ class DbSvDsoStore private (
                      and cr.migration_id = $domainMigrationId
                      and cr.package_name = ${closedRoundPqn.packageName}
                      and cr.template_id_qualified_name = ${closedRoundPqn.qualifiedName}
-                     and cr.assigned_domain = $domain
                 """ ++ notExistsClauses ++ sql"""
                    order by cr.event_number
                    limit ${sqlLimit(limit)}
@@ -542,7 +543,6 @@ class DbSvDsoStore private (
     sql"select count(*)",
     PackageQualifiedName.fromJavaCodegenCompanion(ValidatorFaucetCoupon.COMPANION),
     round,
-    synchronizerId,
   ).map(_.headOption.flatten.getOrElse(0L))
 
   override def countValidatorLivenessActivityRecordsOnDomain(
@@ -554,7 +554,6 @@ class DbSvDsoStore private (
     sql"select count(*)",
     PackageQualifiedName.fromJavaCodegenCompanion(ValidatorLivenessActivityRecord.COMPANION),
     round,
-    synchronizerId,
   ).map(_.headOption.flatten.getOrElse(0L))
 
   override def sumSvRewardCouponWeightsOnDomain(round: Long, synchronizerId: SynchronizerId)(
@@ -563,13 +562,11 @@ class DbSvDsoStore private (
     sql"select sum(reward_weight)",
     PackageQualifiedName.fromJavaCodegenCompanion(SvRewardCoupon.COMPANION),
     round,
-    synchronizerId,
   ).map(_.headOption.flatten.getOrElse(0L))
 
   private def listRewardCouponsOnDomain[C, TCId <: ContractId[?], T](
       companion: C,
       round: Long,
-      synchronizerId: SynchronizerId,
       limit: Limit,
   )(implicit
       companionClass: ContractCompanion[C, TCId, T],
@@ -579,7 +576,6 @@ class DbSvDsoStore private (
       sql"select #${SelectFromAcsTableResult.sqlColumnsCommaSeparated()}",
       companionClass.packageQualifiedName(companion),
       round,
-      synchronizerId,
       limit = limit,
     ).map(_.map(contractFromRow(companion)(_)))
   }
@@ -588,7 +584,6 @@ class DbSvDsoStore private (
       selectClause: SQLActionBuilder,
       packageQualifiedName: PackageQualifiedName,
       round: Long,
-      synchronizerId: SynchronizerId,
       limit: Limit = defaultLimit,
   )(implicit
       tc: TraceContext
@@ -605,7 +600,6 @@ class DbSvDsoStore private (
                      and migration_id = $domainMigrationId
                      and package_name = ${packageQualifiedName.packageName}
                      and template_id_qualified_name = ${packageQualifiedName.qualifiedName}
-                     and assigned_domain = $synchronizerId
                      and reward_round = $round
                      and reward_party is not null -- otherwise index is not used
                    limit ${sqlLimit(limit)}
@@ -621,55 +615,52 @@ class DbSvDsoStore private (
       domain: SynchronizerId,
       batchSize: Limit,
       numBatches: Limit,
-      ignoredParties: Set[PartyId],
+      unavailablePartiesStore: Option[UnavailablePartiesStore],
   )(implicit
       tc: TraceContext
   ): Future[Seq[RoundBatch[Contract[AppRewardCoupon.ContractId, AppRewardCoupon]]]] =
     listCouponsGroupedByRound(
       AppRewardCoupon.COMPANION,
-      domain,
       batchSize,
       numBatches,
-      ignoredParties,
+      unavailablePartiesStore,
     )
 
   override def listValidatorRewardCouponsGroupedByRound(
       domain: SynchronizerId,
       batchSize: Limit,
       numBatches: Limit,
-      ignoredParties: Set[PartyId],
+      unavailablePartiesStore: Option[UnavailablePartiesStore],
   )(implicit
       tc: TraceContext
   ): Future[Seq[RoundBatch[Contract[ValidatorRewardCoupon.ContractId, ValidatorRewardCoupon]]]] =
     listCouponsGroupedByRound(
       ValidatorRewardCoupon.COMPANION,
-      domain,
       batchSize,
       numBatches,
-      ignoredParties,
+      unavailablePartiesStore,
     )
 
   override def listValidatorFaucetCouponsGroupedByRound(
       domain: SynchronizerId,
       batchSize: Limit,
       numBatches: Limit,
-      ignoredParties: Set[PartyId],
+      unavailablePartiesStore: Option[UnavailablePartiesStore],
   )(implicit
       tc: TraceContext
   ): Future[Seq[RoundBatch[Contract[ValidatorFaucetCoupon.ContractId, ValidatorFaucetCoupon]]]] =
     listCouponsGroupedByRound(
       ValidatorFaucetCoupon.COMPANION,
-      domain,
       batchSize,
       numBatches,
-      ignoredParties,
+      unavailablePartiesStore,
     )
 
   override def listValidatorLivenessActivityRecordsGroupedByRound(
       domain: SynchronizerId,
       batchSize: Limit,
       numBatches: Limit,
-      ignoredParties: Set[PartyId],
+      unavailablePartiesStore: Option[UnavailablePartiesStore],
   )(implicit
       tc: TraceContext
   ): Future[Seq[RoundBatch[
@@ -677,34 +668,31 @@ class DbSvDsoStore private (
   ]]] =
     listCouponsGroupedByRound(
       ValidatorLivenessActivityRecord.COMPANION,
-      domain,
       batchSize,
       numBatches,
-      ignoredParties,
+      unavailablePartiesStore,
     )
 
   override def listSvRewardCouponsGroupedByRound(
       domain: SynchronizerId,
       batchSize: Limit,
       numBatches: Limit,
-      ignoredParties: Set[PartyId],
+      unavailablePartiesStore: Option[UnavailablePartiesStore],
   )(implicit
       tc: TraceContext
   ): Future[Seq[RoundBatch[Contract[SvRewardCoupon.ContractId, SvRewardCoupon]]]] =
     listCouponsGroupedByRound(
       SvRewardCoupon.COMPANION,
-      domain,
       batchSize,
       numBatches,
-      ignoredParties,
+      unavailablePartiesStore,
     )
 
   private def listCouponsGroupedByRound[C, TCId <: ContractId[?], T](
       companion: C,
-      domain: SynchronizerId,
       batchSize: Limit,
       numBatches: Limit,
-      ignoredParties: Set[PartyId],
+      unavailablePartiesStore: Option[UnavailablePartiesStore],
   )(implicit
       companionClass: ContractCompanion[C, TCId, T],
       tc: TraceContext,
@@ -712,22 +700,15 @@ class DbSvDsoStore private (
     val packageQualifiedName = companionClass.packageQualifiedName(companion)
     val templateId = companionClass.typeId(companion)
     val opName = s"list${templateId.getEntityName}GroupedByRound"
-    val partyFilter =
-      if (ignoredParties.nonEmpty)
-        companion match {
-          case SvRewardCoupon.COMPANION =>
-            // only SV reward coupons have a beneficiary field
-            (sql"and " ++ notInClause("reward_party", ignoredParties) ++
-              sql" and " ++ notInClause(
-                "create_arguments ->> 'beneficiary'",
-                ignoredParties,
-              )).toActionBuilder
-          case _ =>
-            (sql"and " ++ notInClause("reward_party", ignoredParties)).toActionBuilder
-        }
-      else sql""
+    val partyFields = companion match {
+      case SvRewardCoupon.COMPANION =>
+        // only SV reward coupons have a beneficiary field
+        Seq("reward_party", "create_arguments ->> 'beneficiary'")
+      case _ => Seq("reward_party")
+    }
     waitUntilAcsIngested {
       for {
+        partyFilter <- unavailablePartiesClause(unavailablePartiesStore, partyFields)
         result <- storage
           .query(
             (sql"""
@@ -740,7 +721,6 @@ class DbSvDsoStore private (
                     and migration_id = $domainMigrationId
                     and package_name = ${packageQualifiedName.packageName}
                     and template_id_qualified_name = ${packageQualifiedName.qualifiedName}
-                    and assigned_domain = $domain
                     and reward_party is not null -- otherwise index is not used
                     and reward_round is not null -- otherwise index is not used
                     """ ++ partyFilter ++ sql"""
@@ -780,7 +760,6 @@ class DbSvDsoStore private (
                   domainMigrationId,
                   ClosedMiningRound.COMPANION,
                   additionalWhere = sql"""
-                    and assigned_domain = ${dsoRules.domain}
                     and mining_round is not null""",
                   orderLimit = sql"""order by mining_round limit 1""",
                 ).headOption,
@@ -872,11 +851,11 @@ class DbSvDsoStore private (
       result <- storage
         .query(
           (sql"""
-             select #${AcsQueries.SelectFromAcsTableWithStateResult.sqlColumnsCommaSeparated(
+             select #${AcsQueries.SelectFromAcsTableResult.sqlColumnsCommaSeparated(
               "sample."
             )}
              from (
-               select #${AcsQueries.SelectFromAcsTableWithStateResult.sqlColumnsCommaSeparated()}
+               select #${AcsQueries.SelectFromAcsTableResult.sqlColumnsCommaSeparated()}
                from #${DsoTables.acsTableName} acs
                where acs.store_id = $acsStoreId
                  and acs.migration_id = $domainMigrationId
@@ -889,7 +868,7 @@ class DbSvDsoStore private (
              ) sample
              order by random()
              limit ${sqlLimit(limit)}
-           """).as[AcsQueries.SelectFromAcsTableWithStateResult],
+           """).as[AcsQueries.SelectFromAcsTableResult],
           "listProcessRewardsV2Sample",
         )
       limited = applyLimit("listProcessRewardsV2Sample", limit, result)
@@ -921,6 +900,58 @@ class DbSvDsoStore private (
     } yield limited.map(
       assignedContractFromRow(splice.amulet.RewardCouponV2.COMPANION)(_)
     )
+
+  // `featured_app_right_provider is not null` lets the planner use the partial index
+  // dso_acs_store_sid_mid_pn_tid_farp.
+  override def listFeaturedAppConfigUpdateInstructionSample(limit: Limit)(implicit
+      tc: TraceContext
+  ): Future[Seq[SvDsoStore.FeaturedAppConfigUpdateInstructionWithRight]] =
+    for {
+      result <- storage
+        .query(
+          (sql"""
+             select #${AcsQueries.SelectFromAcsTableResult.sqlColumnsCommaSeparated(
+              "sample."
+            )}, sample.fa_right_cid
+             from (
+               select #${AcsQueries.SelectFromAcsTableResult.sqlColumnsCommaSeparated(
+              "acs."
+            )},
+                      fa_right.contract_id as fa_right_cid
+               from #${DsoTables.acsTableName} acs
+               cross join lateral (
+                 select r.contract_id
+                 from #${DsoTables.acsTableName} r
+                 where r.store_id = acs.store_id
+                   and r.migration_id = acs.migration_id
+                   and r.package_name = ${FeaturedAppRight.PACKAGE_NAME}
+                   and r.template_id_qualified_name = ${QualifiedName(
+              FeaturedAppRight.TEMPLATE_ID_WITH_PACKAGE_ID
+            )}
+                   and r.featured_app_right_provider is not null
+                   and r.featured_app_right_provider = acs.create_arguments->>'provider'
+                 limit 1
+               ) fa_right
+               where acs.store_id = $acsStoreId
+                 and acs.migration_id = $domainMigrationId
+                 and acs.package_name = ${FeaturedAppConfigUpdateInstruction.PACKAGE_NAME}
+                 and acs.template_id_qualified_name = ${QualifiedName(
+              FeaturedAppConfigUpdateInstruction.TEMPLATE_ID_WITH_PACKAGE_ID
+            )}
+               limit 1000
+             ) sample
+             order by random()
+             limit ${sqlLimit(limit)}
+           """).as[(AcsQueries.SelectFromAcsTableResult, String)],
+          "listFeaturedAppConfigUpdateInstructionSample",
+        )
+      limited = applyLimit("listFeaturedAppConfigUpdateInstructionSample", limit, result)
+    } yield limited.map { case (row, rightCid) =>
+      SvDsoStore.FeaturedAppConfigUpdateInstructionWithRight(
+        assignedContractFromRow(FeaturedAppConfigUpdateInstruction.COMPANION)(row),
+        new FeaturedAppRight.ContractId(rightCid),
+      )
+    }
 
   override def getRewardCouponsV2AgeHistogram(
       t1: FiniteDuration,
@@ -1044,10 +1075,9 @@ class DbSvDsoStore private (
             acsStoreId,
             domainMigrationId,
             Confirmation.COMPANION,
-            where = sql"""
-                    confirmer = $confirmer
-                and action_requiring_confirmation = ${payloadJsonFromDefinedDataType(action)}
-                  """,
+            where =
+              (sql"""confirmer = $confirmer and """ ++ DsoTables.HashIndexedColumns.actionRequiringConfirmation
+                .equalTo(payloadJsonFromDefinedDataType(action))).toActionBuilder,
             orderLimit = sql" limit 1",
           ).headOption,
           "lookupConfirmationByActionWithOffset",
@@ -1174,7 +1204,7 @@ class DbSvDsoStore private (
               acsStoreId,
               domainMigrationId,
               Confirmation.COMPANION,
-              where = sql"""
+              where = (sql"""
                            confirmer = $confirmer
                        and action_ans_entry_context_cid IN (
                          select contract_id
@@ -1184,7 +1214,8 @@ class DbSvDsoStore private (
                            and template_id_qualified_name = ${QualifiedName(
                   AnsEntryContext.TEMPLATE_ID_WITH_PACKAGE_ID
                 )}
-                           and ans_entry_name = ${lengthLimited(name)})""",
+                           and """ ++ DsoTables.HashIndexedColumns.ansEntryName
+                .equalTo(name) ++ sql")").toActionBuilder,
               orderLimit = sql"""limit ${sqlLimit(limit)}""",
             ),
             "listInitialPaymentConfirmationByAnsName",
@@ -1206,7 +1237,7 @@ class DbSvDsoStore private (
             acsStoreId,
             domainMigrationId,
             SvOnboardingRequest.COMPANION,
-            where = sql"""sv_onboarding_token = ${lengthLimited(token)}""",
+            where = DsoTables.HashIndexedColumns.svOnboardingToken.equalTo(token),
             orderLimit = sql"limit 1",
           ).headOption,
           "lookupSvOnboardingRequestByTokenWithOffset",
@@ -1257,30 +1288,41 @@ class DbSvDsoStore private (
       unavailablePartiesStore: Option[UnavailablePartiesStore] = None
   ): ListExpiredContracts[splice.amulet.Amulet.ContractId, splice.amulet.Amulet] = {
     val filterClause: TraceContext => Future[SQLActionBuilder] = implicit tc =>
-      UnavailablePartiesStore.listParties(unavailablePartiesStore).map { ignoredParties =>
-        if (ignoredParties.nonEmpty) {
-          (sql" and " ++ notInClause("create_arguments->>'owner'", ignoredParties)).toActionBuilder
-        } else {
-          sql""
-        }
-      }
+      unavailablePartiesClause(unavailablePartiesStore, Seq("create_arguments->>'owner'"))
     listExpiredRoundBased(splice.amulet.Amulet.COMPANION, filterClause)
   }
+
+  private def unavailablePartiesClause(
+      store: Option[UnavailablePartiesStore],
+      partyFields: Seq[String],
+      partyArrayFields: Seq[String] = Seq.empty,
+  )(implicit tc: TraceContext): Future[SQLActionBuilder] =
+    store match {
+      case Some(db: DbUnavailablePartiesStore) =>
+        Future.successful(db.excludeUnavailableClause(partyFields, partyArrayFields))
+      case _ =>
+        UnavailablePartiesStore.listParties(store).map { ignoredParties =>
+          if (ignoredParties.isEmpty) sql""
+          else {
+            val holders =
+              ignoredParties.map(p => lengthLimited(p.toProtoPrimitive)).toArray: Array[String2066]
+            val scalar =
+              partyFields.map(f => (sql" and " ++ notInClause(f, ignoredParties)).toActionBuilder)
+            val arrays = partyArrayFields.map(f => sql" and not (#$f ??| $holders)")
+            (scalar ++ arrays).foldLeft(sql"")((acc, p) => (acc ++ p).toActionBuilder)
+          }
+        }
+    }
 
   override def listLockedExpiredAmulets(
       unavailablePartiesStore: Option[UnavailablePartiesStore] = None
   ): ListExpiredContracts[splice.amulet.LockedAmulet.ContractId, splice.amulet.LockedAmulet] = {
     val filterClause: TraceContext => Future[SQLActionBuilder] = implicit tc =>
-      UnavailablePartiesStore.listParties(unavailablePartiesStore).map { ignoredParties =>
-        if (ignoredParties.nonEmpty) {
-          (sql" and " ++ notInClause("create_arguments->'amulet'->>'owner'", ignoredParties) ++
-            sql" and not (create_arguments->'lock'->'holders' ??| ${ignoredParties
-                .map(p => lengthLimited(p.toProtoPrimitive))
-                .toArray: Array[String2066]})").toActionBuilder
-        } else {
-          sql""
-        }
-      }
+      unavailablePartiesClause(
+        unavailablePartiesStore,
+        Seq("create_arguments->'amulet'->>'owner'"),
+        Seq("create_arguments->'lock'->'holders'"),
+      )
     listExpiredRoundBased(splice.amulet.LockedAmulet.COMPANION, filterClause)
   }
 
@@ -1293,19 +1335,13 @@ class DbSvDsoStore private (
     implicit tc => {
       waitUntilAcsIngested {
         for {
-          ignoredParties <- UnavailablePartiesStore.listParties(unavailablePartiesStore)
-          filterClause =
-            if (ignoredParties.nonEmpty) {
-              (sql" and " ++ notInClause(
-                "create_arguments->'allocation'->'transferLeg'->>'sender'",
-                ignoredParties,
-              ) ++ sql" and " ++ notInClause(
-                "create_arguments->'allocation'->'transferLeg'->>'receiver'",
-                ignoredParties,
-              )).toActionBuilder
-            } else {
-              sql""
-            }
+          filterClause <- unavailablePartiesClause(
+            unavailablePartiesStore,
+            Seq(
+              "create_arguments->'allocation'->'transferLeg'->>'sender'",
+              "create_arguments->'allocation'->'transferLeg'->>'receiver'",
+            ),
+          )
           synchronizerId <- getDsoRules().map(_.domain)
           rows <- storage.query(
             selectFromAcsTableWithState(
@@ -1314,7 +1350,6 @@ class DbSvDsoStore private (
               domainMigrationId,
               splice.amuletallocation.AmuletAllocation.COMPANION,
               additionalWhere = (sql"""
-                and assigned_domain = $synchronizerId
                 and acs.contract_expires_at < ${now}
               """ ++ filterClause).toActionBuilder,
               orderLimit = sql"""limit ${sqlLimit(limit)}""",
@@ -1359,7 +1394,6 @@ class DbSvDsoStore private (
               domainMigrationId,
               splice.governancelock.transfer.GovernanceLockTransfer.COMPANION,
               additionalWhere = (sql"""
-                and assigned_domain = $synchronizerId
                 and acs.contract_expires_at < ${now}
               """ ++ filterClause).toActionBuilder,
               orderLimit = sql"""limit ${sqlLimit(limit)}""",
@@ -1409,7 +1443,6 @@ class DbSvDsoStore private (
               domainMigrationId,
               splice.governancelock.substitution.GovernanceLockSubstitution.COMPANION,
               additionalWhere = (sql"""
-                and assigned_domain = $synchronizerId
                 and acs.contract_expires_at < ${now}
               """ ++ filterClause).toActionBuilder,
               orderLimit = sql"""limit ${sqlLimit(limit)}""",
@@ -1455,7 +1488,6 @@ class DbSvDsoStore private (
               domainMigrationId,
               splice.amuletallocationv2.AmuletAllocationV2.COMPANION,
               additionalWhere = (sql"""
-                and assigned_domain = $synchronizerId
                 and acs.contract_expires_at < ${now}
               """ ++ filterClause).toActionBuilder,
               orderLimit = sql"""limit ${sqlLimit(limit)}""",
@@ -1479,19 +1511,13 @@ class DbSvDsoStore private (
     implicit tc => {
       waitUntilAcsIngested {
         for {
-          ignoredParties <- UnavailablePartiesStore.listParties(unavailablePartiesStore)
-          filterClause =
-            if (ignoredParties.nonEmpty) {
-              (sql" and " ++ notInClause(
-                "create_arguments->'transfer'->>'sender'",
-                ignoredParties,
-              ) ++ sql" and " ++ notInClause(
-                "create_arguments->'transfer'->>'receiver'",
-                ignoredParties,
-              )).toActionBuilder
-            } else {
-              sql""
-            }
+          filterClause <- unavailablePartiesClause(
+            unavailablePartiesStore,
+            Seq(
+              "create_arguments->'transfer'->>'sender'",
+              "create_arguments->'transfer'->>'receiver'",
+            ),
+          )
           synchronizerId <- getDsoRules().map(_.domain)
           rows <- storage.query(
             selectFromAcsTableWithState(
@@ -1500,7 +1526,6 @@ class DbSvDsoStore private (
               domainMigrationId,
               splice.amulettransferinstruction.AmuletTransferInstruction.COMPANION,
               additionalWhere = (sql"""
-                and assigned_domain = $synchronizerId
                 and acs.contract_expires_at < ${now}
               """ ++ filterClause).toActionBuilder,
               orderLimit = sql"""limit ${sqlLimit(limit)}""",
@@ -1531,7 +1556,6 @@ class DbSvDsoStore private (
               domainMigrationId,
               companion,
               additionalWhere = (sql"""
-                and assigned_domain = $synchronizerId
                 and acs.amulet_round_of_expiry <= (
                   select mining_round - 2
                   from dso_acs_store
@@ -1620,6 +1644,33 @@ class DbSvDsoStore private (
           "listMemberTrafficContracts",
         )
     } yield applyLimit("listMemberTrafficContracts", limit, result).map(
+      contractFromRow(MemberTraffic.COMPANION)(_)
+    )
+  }
+
+  override def listPaymasterTrafficContracts(
+      synchronizerId: SynchronizerId,
+      limit: Limit,
+  )(implicit
+      tc: TraceContext
+  ): Future[Seq[Contract[MemberTraffic.ContractId, MemberTraffic]]] = waitUntilAcsIngested {
+    for {
+      result <- storage
+        .query(
+          selectFromAcsTable(
+            DsoTables.acsTableName,
+            acsStoreId,
+            domainMigrationId,
+            MemberTraffic.COMPANION,
+            // indexed by dso_acs_store_sid_mid_pn_tid_mtd. Only a paymaster can buy traffic for a
+            // synchronizer that isn't required, with an empty member id and migration id 0.
+            where = sql"""member_traffic_member is null
+                      and member_traffic_domain = $synchronizerId""",
+            orderLimit = sql"""limit ${sqlLimit(limit)}""",
+          ),
+          "listPaymasterTrafficContracts",
+        )
+    } yield applyLimit("listPaymasterTrafficContracts", limit, result).map(
       contractFromRow(MemberTraffic.COMPANION)(_)
     )
   }
@@ -1929,9 +1980,9 @@ class DbSvDsoStore private (
             acsStoreId,
             domainMigrationId,
             VoteRequest.COMPANION,
-            where = sql"""action_requiring_confirmation = ${payloadJsonFromDefinedDataType(action)}
-                       and requester_name = ${key.svParty}
-                         """,
+            where = (DsoTables.HashIndexedColumns.actionRequiringConfirmation.equalTo(
+              payloadJsonFromDefinedDataType(action)
+            ) ++ sql""" and requester_name = ${key.svParty}""").toActionBuilder,
             orderLimit = sql"limit 1",
           ).headOption,
           "lookupVoteRequestByThisSvAndActionWithOffset",
@@ -1975,7 +2026,7 @@ class DbSvDsoStore private (
             acsStoreId,
             domainMigrationId,
             SvOnboardingRequest.COMPANION,
-            where = sql"""sv_candidate_name = ${lengthLimited(candidateName)}""",
+            where = DsoTables.HashIndexedColumns.svCandidateName.equalTo(candidateName),
             orderLimit = sql"limit 1",
           ).headOption,
           "lookupSvOnboardingRequestByCandidateNameWithOffset",
@@ -1999,7 +2050,7 @@ class DbSvDsoStore private (
             acsStoreId,
             domainMigrationId,
             SvOnboardingConfirmed.COMPANION,
-            where = sql"""sv_candidate_name = ${lengthLimited(svName)}""",
+            where = DsoTables.HashIndexedColumns.svCandidateName.equalTo(svName),
             orderLimit = sql"limit 1",
           ).headOption,
           "lookupSvOnboardingConfirmedByNameWithOffset",
@@ -2019,14 +2070,13 @@ class DbSvDsoStore private (
     for {
       resultWithOffset <- storage
         .querySingle(
-          selectFromAcsTableWithStateAndOffset(
+          selectFromAcsTableWithOffset(
             DsoTables.acsTableName,
             acsStoreId,
             domainMigrationId,
             AnsEntry.COMPANION,
-            where = sql"""ans_entry_name = ${lengthLimited(name)}
-                      and assigned_domain is not null
-                      and acs.contract_expires_at >= $now""",
+            where = (DsoTables.HashIndexedColumns.ansEntryName.equalTo(name) ++ sql"""
+                      and acs.contract_expires_at >= $now""").toActionBuilder,
             orderLimit = sql"limit 1",
           ).headOption,
           "lookupAnsEntryByNameWithOffset",
@@ -2049,13 +2099,12 @@ class DbSvDsoStore private (
     for {
       resultWithOffset <- storage
         .querySingle(
-          selectFromAcsTableWithStateAndOffset(
+          selectFromAcsTableWithOffset(
             DsoTables.acsTableName,
             acsStoreId,
             domainMigrationId,
             SubscriptionInitialPayment.COMPANION,
-            where = sql"""contract_id = $paymentCid
-                      and assigned_domain is not null""",
+            where = sql"""contract_id = $paymentCid""",
             orderLimit = sql"limit 1",
           ).headOption,
           "lookupSubscriptionInitialPaymentWithOffset",
@@ -2078,14 +2127,13 @@ class DbSvDsoStore private (
     for {
       resultWithOffset <- storage
         .querySingle(
-          selectFromAcsTableWithStateAndOffset(
+          selectFromAcsTableWithOffset(
             DsoTables.acsTableName,
             acsStoreId,
             domainMigrationId,
             FeaturedAppRight.COMPANION,
-            where = sql"""featured_app_right_provider = $providerPartyId
-                      and assigned_domain is not null""",
-            orderLimit = sql"limit 1",
+            where = sql"""featured_app_right_provider = $providerPartyId""",
+            orderLimit = sql"order by acs.created_at desc, acs.contract_id limit 1",
           ).headOption,
           "lookupFeaturedAppRightWithOffset",
         )
@@ -2122,11 +2170,11 @@ class DbSvDsoStore private (
           synchronizerId <- getDsoRules().map(_.domain)
           result <- storage.query(
             (sql"""
-          select #${AcsQueries.SelectFromAcsTableWithStateResult.sqlColumnsCommaSeparated(
+          select #${AcsQueries.SelectFromAcsTableResult.sqlColumnsCommaSeparated(
                 "sample."
               )}
           from (
-            select #${AcsQueries.SelectFromAcsTableWithStateResult.sqlColumnsCommaSeparated()}
+            select #${AcsQueries.SelectFromAcsTableResult.sqlColumnsCommaSeparated()}
             from #${DsoTables.acsTableName} acs
             where acs.store_id = $acsStoreId
               and acs.migration_id = $domainMigrationId
@@ -2134,7 +2182,6 @@ class DbSvDsoStore private (
               and acs.template_id_qualified_name = ${QualifiedName(
                 splice.governancelock.GovernanceLock.TEMPLATE_ID_WITH_PACKAGE_ID
               )}
-              and acs.assigned_domain = $synchronizerId
               and acs.governance_lock_type = ${GovernanceLockUtil.StoreTypeAndKind.provisionalFeaturedApp.storeValue}
               and exists (
                 select 1
@@ -2145,7 +2192,6 @@ class DbSvDsoStore private (
                   and fa_right.template_id_qualified_name = ${QualifiedName(
                 FeaturedAppRight.TEMPLATE_ID_WITH_PACKAGE_ID
               )}
-                  and fa_right.assigned_domain is not null
                   and fa_right.featured_app_right_provider = acs.governance_lock_subject
               )
               """ ++ filterClause ++ sql"""
@@ -2153,7 +2199,7 @@ class DbSvDsoStore private (
           ) sample
           order by random()
           limit ${sqlLimit(limit)}
-          """).toActionBuilder.as[AcsQueries.SelectFromAcsTableWithStateResult],
+          """).toActionBuilder.as[AcsQueries.SelectFromAcsTableResult],
             "listProvisionalGovernanceLocksWithFeaturedAppRightSample",
           )
         } yield result.map(
@@ -2202,8 +2248,7 @@ class DbSvDsoStore private (
                   acsStoreId,
                   domainMigrationId,
                   ClosedMiningRound.COMPANION,
-                  where =
-                    (sql"""assigned_domain = $synchronizerId AND """ ++ roundNumbersClause).toActionBuilder,
+                  where = roundNumbersClause.toActionBuilder,
                   orderLimit = sql"""limit ${sqlLimit(limit)}""",
                 ),
                 "listClosedRounds",
@@ -2320,7 +2365,7 @@ class DbSvDsoStore private (
       (for {
         resultWithOffset <- storage
           .querySingle(
-            selectFromAcsTableWithStateAndOffset(
+            selectFromAcsTableWithOffset(
               DsoTables.acsTableName,
               acsStoreId,
               domainMigrationId,
@@ -2421,17 +2466,10 @@ class DbSvDsoStore private (
   ): Future[Boolean] = {
     waitUntilAcsIngested {
       for {
-        ignoredParties <- UnavailablePartiesStore.listParties(unavailablePartiesStore)
-        filterClause: SQLActionBuilder =
-          if (ignoredParties.nonEmpty) {
-            (sql" and " ++ notInClause("create_arguments->>'provider'", ignoredParties) ++
-              sql" and " ++ notInClause(
-                "create_arguments->>'beneficiary'",
-                ignoredParties,
-              )).toActionBuilder
-          } else {
-            sql""
-          }
+        filterClause <- unavailablePartiesClause(
+          unavailablePartiesStore,
+          Seq("create_arguments->>'provider'", "create_arguments->>'beneficiary'"),
+        )
         results <- futureUnlessShutdownToFuture(
           storage
             .query(
@@ -2468,17 +2506,10 @@ class DbSvDsoStore private (
     splice.amulet.FeaturedAppActivityMarker,
   ]]] = {
     for {
-      ignoredParties <- UnavailablePartiesStore.listParties(unavailablePartiesStore)
-      filterClause =
-        if (ignoredParties.nonEmpty) {
-          (sql" and " ++ notInClause("create_arguments->>'provider'", ignoredParties) ++
-            sql" and " ++ notInClause(
-              "create_arguments->>'beneficiary'",
-              ignoredParties,
-            )).toActionBuilder
-        } else {
-          sql""
-        }
+      filterClause <- unavailablePartiesClause(
+        unavailablePartiesStore,
+        Seq("create_arguments->>'provider'", "create_arguments->>'beneficiary'"),
+      )
       result <- storage
         .query(
           selectFromAcsTable(
@@ -2495,6 +2526,40 @@ class DbSvDsoStore private (
           "listFeaturedAppActivityMarkersByContractIdHash",
         )
     } yield result.map(contractFromRow(FeaturedAppActivityMarker.COMPANION)(_))
+  }
+
+  override def listFeaturedAppRightsForParties(
+      appParties: Seq[PartyId],
+      limit: Limit,
+  )(implicit
+      tc: TraceContext
+  ): Future[Seq[Contract[FeaturedAppRight.ContractId, FeaturedAppRight]]] = {
+    if (appParties.isEmpty) Future.successful(Seq.empty)
+    else {
+      val arr = appParties.map(_.toProtoPrimitive).toArray
+      waitUntilAcsIngested {
+        storage
+          .query(
+            selectFromAcsTable(
+              DsoTables.acsTableName,
+              acsStoreId,
+              domainMigrationId,
+              FeaturedAppRight.COMPANION,
+              where = sql"""
+                (create_arguments->>'provider') = any($arr)
+                or exists (
+                  select 1 from jsonb_array_elements_text(
+                    case when jsonb_typeof(create_arguments->'opsParties') = 'array'
+                         then create_arguments->'opsParties' else '[]'::jsonb end) e
+                  where e = any($arr))
+              """.toActionBuilder,
+              orderLimit = sql"""limit ${sqlLimit(limit)}""",
+            ),
+            "findFeaturedAppRightsForParties",
+          )
+          .map(_.map(contractFromRow(FeaturedAppRight.COMPANION)(_)))
+      }
+    }
   }
 
   override def close(): Unit = {

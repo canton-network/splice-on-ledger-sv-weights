@@ -5,8 +5,9 @@ import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
 import com.digitalasset.canton.config.{ProcessingTimeout, StorageConfig}
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.logging.NamedLoggerFactory
+import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory}
 import com.digitalasset.canton.resource.DbStorage
+import com.digitalasset.canton.time.WallClock
 import com.digitalasset.canton.topology.{PartyId, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.typesafe.config.Config
@@ -27,13 +28,20 @@ import org.lfdecentralizedtrust.splice.scan.store.db.{DbAppActivityRecordStore, 
 import org.lfdecentralizedtrust.splice.store.db.AcsJdbcTypes.StoreMemberId
 import org.lfdecentralizedtrust.splice.store.db.InternedStringStore
 import org.lfdecentralizedtrust.splice.store.{HistoryMetrics, UpdateHistory}
+import org.lfdecentralizedtrust.splice.store.StoreTestBase.mockLedgerConnection
 import pureconfig.ConfigReader
 import pureconfig.generic.semiauto.deriveReader
-
 import io.circe.Json
+import org.lfdecentralizedtrust.splice.scan.store.ScanKeyValueStore
+
 import java.nio.file.{Files, Path}
 import scala.concurrent.duration.FiniteDuration
 import scala.concurrent.{ExecutionContext, Future}
+
+final case class VerdictIngestionPerfMetrics(
+    base: StoreIngestionPerfMetrics,
+    totalAppActivityRecords: Long,
+)
 
 class VerdictStoreIngestionPerformanceTest(
     dsoParty: PartyId,
@@ -49,7 +57,6 @@ class VerdictStoreIngestionPerformanceTest(
       storageConfig,
       timeouts,
       loggerFactory,
-      ingestionConfig,
     ) {
 
   override type Store = DbScanVerdictStore
@@ -64,6 +71,8 @@ class VerdictStoreIngestionPerformanceTest(
       verdict: httpDefs.EventHistoryVerdict,
       trafficSummary: Option[httpDefs.EventHistoryTrafficSummary],
       appActivityRecords: Option[httpDefs.EventHistoryAppActivityRecords],
+      assetActivityRecords: Seq[httpDefs.ActivityRecord],
+      submittingAppProvider: Option[String],
       resolvedRound: Option[Long],
   )
 
@@ -72,41 +81,55 @@ class VerdictStoreIngestionPerformanceTest(
 
   override protected def mkStore(storage: DbStorage): Future[DbScanVerdictStore] = {
     implicit val initTc: TraceContext = TraceContext.empty
-    UpdateHistory
-      .create(
-        storage = storage,
-        domainMigrationId = migrationId,
-        storeName = this.getClass.getName,
-        participantId = StoreMemberId(mkParticipantId(this.getClass.getSimpleName)),
-        updateStreamParty = dsoParty,
-        backfillingRequired = UpdateHistory.BackfillingRequirement.BackfillingNotRequired,
-        internedStringStore = InternedStringStore.createWithoutWarmup(
-          storage,
-          10_000L,
-          FiniteDuration(1, "hour"),
-          loggerFactory,
-          NoOpMetricsFactory,
-        ),
-        analyzableTimeWindowDuration = AnalyzableTimeWindowConfig.UnlimitedAtw,
-        loggerFactory = loggerFactory,
-        enableImportUpdateBackfill = false,
-        metrics = HistoryMetrics.apply(NoOpMetricsFactory, migrationId),
+    implicit val elc: ErrorLoggingContext = ErrorLoggingContext.fromTracedLogger(logger)
+    val clock = new WallClock(timeouts, loggerFactory)
+    for {
+      kvStore <- ScanKeyValueStore(
+        dsoParty,
+        mkParticipantId(this.getClass.getSimpleName),
+        storage,
+        loggerFactory,
       )
-      .flatMap(updateHistory => updateHistory.ingestionSink.initialize().map(_ => updateHistory))
-      .map { updateHistory =>
-        val appActivityStore = new DbAppActivityRecordStore(
-          storage,
-          updateHistory,
-          DbAppActivityRecordStore.IngestionVersions(
-            AppActivityComputation.ActivityIngestionCodeVersion,
-            0,
+      updateHistory <- UpdateHistory
+        .create(
+          storage = storage,
+          domainMigrationId = migrationId,
+          storeName = this.getClass.getName,
+          participantId = StoreMemberId(mkParticipantId(this.getClass.getSimpleName)),
+          updateStreamParty = dsoParty,
+          backfillingRequired = UpdateHistory.BackfillingRequirement.BackfillingNotRequired,
+          internedStringStore = InternedStringStore.createWithoutWarmup(
+            storage,
+            10_000L,
+            FiniteDuration(1, "hour"),
+            loggerFactory,
+            NoOpMetricsFactory,
           ),
-          isFirstSv = false,
-          initialRound = 0L,
-          loggerFactory,
+          analyzableTimeWindowDuration = AnalyzableTimeWindowConfig.UnlimitedAtw,
+          loggerFactory = loggerFactory,
+          enableImportUpdateBackfill = false,
+          metrics = HistoryMetrics.apply(NoOpMetricsFactory, migrationId),
+          keyValueStore = kvStore,
+          clock = clock,
         )
-        DbScanVerdictStore(storage, updateHistory, appActivityStore, loggerFactory)
-      }
+      _ <- updateHistory.ingestionSink
+        // we don't actually insert into updateHistory in this test, so the mock doesn't matter
+        .initialize(mockLedgerConnection(clock.now))
+        .map(_ => updateHistory)
+    } yield {
+      val appActivityStore = new DbAppActivityRecordStore(
+        storage,
+        updateHistory,
+        DbAppActivityRecordStore.IngestionVersions(
+          AppActivityComputation.ActivityIngestionCodeVersion,
+          0,
+        ),
+        isFirstSv = false,
+        initialRound = 0L,
+        loggerFactory,
+      )
+      DbScanVerdictStore(storage, updateHistory, appActivityStore, loggerFactory)
+    }
   }
 
   def run(): Future[Unit] = withStorage { storage =>
@@ -119,14 +142,64 @@ class VerdictStoreIngestionPerformanceTest(
           )
         )
         verdicts = loadVerdictsFromDump()
-        _ <- ingestWithMetrics(store, verdicts)
+        metrics <- ingestWithMetrics(store, verdicts)
         _ <- sanityCheckTables(storage)(count =>
           Option.when(count == 0)(
             "Expected table to be non-empty after ingestion, but no rows were inserted."
           )
         )
+        _ = writeIngestionMetrics(metrics, success = true)
       } yield ()
     }
+  }
+
+  private def writeIngestionMetrics(
+      metrics: VerdictIngestionPerfMetrics,
+      success: Boolean,
+  ): Unit = {
+    import StoreIngestionPerfMetrics.metric
+    val extra = Seq(
+      metric(
+        "total_verdicts",
+        "Total number of verdicts ingested",
+        BigDecimal(metrics.base.totalItems),
+      ),
+      metric(
+        "verdicts_per_sec",
+        "Ingested verdicts per second",
+        metrics.base.updatesPerSec,
+      ),
+      metric(
+        "total_transaction_views",
+        "Total number of transaction views ingested across all verdicts",
+        BigDecimal(metrics.base.totalEvents),
+      ),
+      metric(
+        "transaction_views_per_sec",
+        "Ingested transaction views per second",
+        metrics.base.eventsPerSec,
+      ),
+      metric(
+        "total_app_activity_records",
+        "Total number of app activity records ingested alongside verdicts",
+        BigDecimal(metrics.totalAppActivityRecords),
+      ),
+      metric(
+        "app_activity_records_per_sec",
+        "Ingested app activity records per second",
+        metrics.base.ratePerSec(metrics.totalAppActivityRecords),
+      ),
+    )
+    writeMetricsFile(
+      StoreIngestionPerfMetrics.toMetricsJson(
+        metrics.base,
+        success,
+        extra,
+        includeUpdateCounts = false,
+      ),
+      StoreIngestionPerfMetrics.MetricsDir,
+      "Ingestion",
+    )
   }
 
   private def loadVerdictsFromDump(): Seq[LoadedVerdict] = {
@@ -145,7 +218,14 @@ class VerdictStoreIngestionPerformanceTest(
       item.verdict.map { v =>
         val roundO = item.appActivityRecords.map(_.roundNumber)
         roundO.foreach(r => lastRound = Some(r))
-        LoadedVerdict(v, item.trafficSummary, item.appActivityRecords, roundO.orElse(lastRound))
+        LoadedVerdict(
+          v,
+          item.trafficSummary,
+          item.appActivityRecords,
+          item.assetActivityRecords.fold(Seq.empty[httpDefs.ActivityRecord])(_.value),
+          item.submittingAppProvider.map(_.value),
+          roundO.orElse(lastRound),
+        )
       }
     }
   }
@@ -154,8 +234,10 @@ class VerdictStoreIngestionPerformanceTest(
   private def ingestWithMetrics(
       store: DbScanVerdictStore,
       verdicts: Seq[LoadedVerdict],
-  )(implicit tc: TraceContext): Future[Unit] = {
+  )(implicit tc: TraceContext): Future[VerdictIngestionPerfMetrics] = {
     var totalTimeNs = BigDecimal(0)
+    var totalItems = 0L
+    var totalEvents = 0L
     var totalBatches = 0L
     var totalCpuNs = BigDecimal(0)
     var maxHeapBytes = BigDecimal(0)
@@ -170,16 +252,20 @@ class VerdictStoreIngestionPerformanceTest(
       .zipWithIndex
       .runWith(Sink.foreachAsync(parallelism = 1) { case (batch, index) =>
         logger.info(s"Ingesting batch $index of ${batch.length} verdicts")
-        val items = batch.map(lv => toVerdictRow(lv.verdict, lv.trafficSummary, lv.resolvedRound))
+        val items = batch.map(lv => toVerdictRow(lv.verdict, lv.trafficSummary))
         // App activity records, keyed by the verdict's record time
         val appActivityRecords = batch.flatMap { lv =>
           lv.appActivityRecords.map { aar =>
-            parseTimestamp(lv.verdict.recordTime) -> DbAppActivityRecordStore.AppActivityRecordT(
-              verdictRowId = DbAppActivityRecordStore.DUMMY_VERDICT_ROW_ID,
-              roundNumber = aar.roundNumber,
-              appProviderParties = aar.records.toSeq.map(_.party),
-              appActivityWeights = aar.records.toSeq.map(_.weight),
-            )
+            parseTimestamp(lv.verdict.recordTime) -> DbAppActivityRecordStore
+              .AppAndAssetActivityRecordT(
+                verdictRowId = DbAppActivityRecordStore.DUMMY_VERDICT_ROW_ID,
+                roundNumber = aar.roundNumber,
+                appProviderParties = aar.records.toSeq.map(_.party),
+                appActivityWeights = aar.records.toSeq.map(_.weight),
+                submittingAppProvider = lv.submittingAppProvider,
+                assetActivityProviderParties = lv.assetActivityRecords.map(_.party),
+                assetActivityWeights = lv.assetActivityRecords.map(_.weight),
+              )
           }
         }
         val hasTrafficSummaries = batch.exists(_.trafficSummary.isDefined)
@@ -207,24 +293,24 @@ class VerdictStoreIngestionPerformanceTest(
           totalTimeNs += duration
           totalCpuNs += math.max(getProcessCpuTimeNs - cpuBefore, 0L)
           maxHeapBytes = maxHeapBytes.max(getHeapUsedBytes)
+          totalItems += batch.length
+          totalEvents += batchEventCount
           totalBatches += 1
           totalVerdicts += batch.length.toLong
           totalTransactionViews += batchEventCount
           totalAppActivityRecords += batchAppActivityCount
           val msg =
-            f"Ingested batch $index (${batch.length} verdicts, $batchEventCount views, $batchAppActivityCount app-activity-records) in $duration ns, total $totalVerdicts verdicts in $totalTimeNs ns"
+            f"Ingested batch $index (${batch.length} verdicts, $batchEventCount views, $batchAppActivityCount app-activity-records) in $duration ns, total $totalItems verdicts in $totalTimeNs ns"
           logger.info(msg)
           println(s"${this.getClass.getName}: $msg")
         }
       })
       .map { _ =>
-        def ratePerSec(count: Long): BigDecimal = {
+        def ratePerSec(count: Long): BigDecimal =
           if (totalTimeNs > 0) BigDecimal(count) * BigDecimal(1000000000L) / totalTimeNs
           else BigDecimal(0)
-        }
-        // metrics will be exported to the json file and prometheous in the next steps
         println(
-          f"Process-level metrics: CPU time=${totalCpuNs / 1e6}%.2f ms, peak heap=$maxHeapBytes bytes, batches=$totalBatches"
+          f"Process-level metrics: CPU time=${totalCpuNs / 1e6}%.2f ms, peak heap=$maxHeapBytes bytes"
         )
         println(
           f"Ingestion counts: verdicts=$totalVerdicts, transaction-views=$totalTransactionViews, app-activity-records=$totalAppActivityRecords (in $totalTimeNs ns)"
@@ -234,13 +320,23 @@ class VerdictStoreIngestionPerformanceTest(
             f"transaction-views=${ratePerSec(totalTransactionViews)}%.2f, " +
             f"app-activity-records=${ratePerSec(totalAppActivityRecords)}%.2f"
         )
+        VerdictIngestionPerfMetrics(
+          StoreIngestionPerfMetrics(
+            totalItems = totalItems,
+            totalEvents = totalEvents,
+            totalBatches = totalBatches,
+            totalTimeNs = totalTimeNs,
+            processCpuTimeNs = totalCpuNs,
+            peakHeapBytes = maxHeapBytes,
+          ),
+          totalAppActivityRecords,
+        )
       }
   }
 
   private def toVerdictRow(
       v: httpDefs.EventHistoryVerdict,
       trafficSummaryO: Option[httpDefs.EventHistoryTrafficSummary],
-      roundNumberO: Option[Long],
   ): (VerdictT, Long => Seq[TransactionViewT]) = {
     val recordTime = parseTimestamp(v.recordTime)
     val trafficSummary = trafficSummaryO.map { ts =>
@@ -264,7 +360,6 @@ class VerdictStoreIngestionPerformanceTest(
       submittingParties = v.submittingParties.toSeq,
       transactionRootViews = v.transactionViews.rootViews.toSeq,
       trafficSummaryO = trafficSummary,
-      roundNumber = roundNumberO,
     )
     val mkViews: Long => Seq[TransactionViewT] = rowId =>
       v.transactionViews.views.toSeq.map { view =>

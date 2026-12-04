@@ -18,7 +18,11 @@ import com.digitalasset.canton.lifecycle.CloseContext
 import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.participant.synchronizer.SynchronizerConnectionConfig
 import com.digitalasset.canton.resource.DbStorage
-import com.digitalasset.canton.sequencing.{GrpcSequencerConnection, SequencerConnections}
+import com.digitalasset.canton.sequencing.{
+  GrpcSequencerConnection,
+  SequencerConnectionPenaltyConfig,
+  SequencerConnections,
+}
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.topology.{
   ParticipantId,
@@ -69,8 +73,9 @@ import org.lfdecentralizedtrust.splice.sv.util.{SvOnboardingToken, SvUtil}
 import org.lfdecentralizedtrust.splice.util.{Contract, PackageVetting, TemplateJsonDecoder}
 
 import java.security.interfaces.ECPrivateKey
-import scala.concurrent.{ExecutionContext, ExecutionContextExecutor, Future}
+import scala.concurrent.{ExecutionContext, ExecutionContextExecutor, Future, blocking}
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /** Container for the methods required by the SvApp to initialize a joining SV node. */
 class JoiningNodeInitializer(
@@ -165,6 +170,7 @@ class JoiningNodeInitializer(
             config.participantClient.sequencerConnectionPoolDelays.toInternal,
           subscriptionLivenessLimits =
             config.participantClient.subscriptionLivenessLimits.toInternal,
+          sequencerConnectionPenaltyConfig = SequencerConnectionPenaltyConfig.default,
         ),
         // Set manualConnect = true to avoid any issues with interrupted SV onboardings.
         // This is changed to false after SV onboarding completes.
@@ -200,10 +206,16 @@ class JoiningNodeInitializer(
       )
       decentralizedSynchronizerId = psid.logical
       dsoPartyHosting = newDsoPartyHosting(dsoPartyId)
-      dsoPartyIsAuthorized <- dsoPartyHosting.isDsoPartyAuthorizedOn(
-        decentralizedSynchronizerId,
-        registeredGlobalSync,
-        participantId,
+      dsoPartyIsAuthorized <- retryProvider.retry(
+        RetryFor.WaitingOnInitDependency,
+        "isDsoPartyAuthorizedOn",
+        "Check whether the DSO party is authorized on our participant in joinDsoAndOnboardNodes",
+        dsoPartyHosting.isDsoPartyAuthorizedOn(
+          decentralizedSynchronizerId,
+          registeredGlobalSync,
+          participantId,
+        ),
+        logger,
       )
       _ <-
         // do not reconnect if we host the party, as we can be in some LSU stage and the participant cannot reconnect if the new sync is not functional
@@ -233,12 +245,14 @@ class JoiningNodeInitializer(
       svStore <- newSvStore(
         storeKey,
         domainMigrationId,
+        decentralizedSynchronizerId,
         participantId,
         svAcsStoreDescriptorUserVersion,
       )
       dsoStore <- newDsoStore(
         svStore.key,
         domainMigrationId,
+        decentralizedSynchronizerId,
         participantId,
         dsoAcsStoreDescriptorUserVersion,
       )
@@ -264,10 +278,6 @@ class JoiningNodeInitializer(
         )
       )
       currentNode <- synchronizerNodeService.activeSynchronizerNode()
-      // We need to first wait to ensure the CometBFT node is caught up
-      // If the CometBFT node is not caught up and we start the CometBFT triggers, if the network doesn't have any
-      // fault tolerance then it might be blocked until the CometBFT node is caught up.
-      _ <- waitUntilCometBftNodeHasCaughtUp(currentNode)
       withSvStore = new WithSvStore(
         svAutomation,
         new JoiningNodeDsoPartyHosting(
@@ -276,6 +286,7 @@ class JoiningNodeInitializer(
           upgradesConfig,
           dsoPartyId,
           dsoPartyHosting,
+          config.onboardingSnapshots,
           retryProvider,
           loggerFactory,
         ),
@@ -284,6 +295,7 @@ class JoiningNodeInitializer(
       dsoAutomation <-
         if (dsoPartyIsAuthorized) {
           logger.info("DSO party is authorized to our participant.")
+          deleteDsoPartySnapshotDownload()
           for {
             _ <- SetupUtil.grantSvUserRightActAsDso(
               connection,
@@ -297,6 +309,7 @@ class JoiningNodeInitializer(
               retryProvider,
               loggerFactory,
               config.scan,
+              packageVersionSupport,
             )
             dsoAutomation <-
               newSvDsoAutomationService(
@@ -362,12 +375,6 @@ class JoiningNodeInitializer(
         connection,
         upgradesConfig,
       )
-      _ <- ensureCometBftGovernanceKeysAreSet(
-        currentNode.cometbftNode,
-        svParty,
-        dsoStore,
-        dsoAutomation,
-      )
       // Set autoConnect=true now that DSO party migration is complete
       _ <- participantAdminConnection.modifySynchronizerConnectionConfig(
         config.domains.global.alias,
@@ -418,6 +425,18 @@ class JoiningNodeInitializer(
     }
   }
 
+  private def deleteDsoPartySnapshotDownload(): Unit = {
+    val download = SvOnboardingSnapshotDownload.downloadDirectory(
+      config.onboardingSnapshots,
+      JoiningNodeDsoPartyHosting.SnapshotDownloadName,
+    )
+    try blocking(SvOnboardingSnapshotDownload.deleteDownload(download))
+    catch {
+      case NonFatal(error) =>
+        logger.warn(s"Failed to delete DSO party snapshot download $download", error)
+    }
+  }
+
   private def vetThroughSponsor(joiningConfig: SvOnboardingConfig.JoinWithKey): Future[Unit] = {
     logger.info("Vetting packages based on state from sponsor")
     for {
@@ -435,7 +454,6 @@ class JoiningNodeInitializer(
         participantAdminConnection,
         loggerFactory,
         config.latestPackagesOnly,
-        config.parameters.enabledFeatures.enableUnsupportedDarsUnvetting,
       )
       _ <- vetting.vetCurrentPackages(
         synchronizerId,
@@ -489,7 +507,6 @@ class JoiningNodeInitializer(
       _ <- (
         waitForSvParticipantToBeOnboarded(dsoPartyId, decentralizedSynchronizer),
         waitForDsoSvRole(dsoStore),
-        waitUntilCometBftNodeIsValidator(currentNode),
       ).tupled
       _ <-
         if (!config.shouldSkipSynchronizerInitialization) {
@@ -511,6 +528,7 @@ class JoiningNodeInitializer(
             physicalSynchronizerId <-
               currentNode.onboardLocalSequencerIfRequired(
                 svConnection.map(_._2),
+                config.onboardingSnapshots,
                 // Add the new local domain node to the DSO rules with an "onboarding" status
                 // This triggers automation in other SV apps, that's why we make sure the sequencer is known first
                 preInit = () =>
@@ -712,62 +730,6 @@ class JoiningNodeInitializer(
     )
   }
 
-  private def waitUntilCometBftNodeIsValidator(activeNode: LocalSynchronizerNode) = {
-    activeNode.cometbftNode
-      .map(_.cometBftClient)
-      .map(cometBftClient =>
-        retryProvider.waitUntil(
-          RetryFor.WaitingOnInitDependency,
-          "cometbft_is_validator",
-          "CometBFT node is a validator",
-          cometBftClient
-            .nodeStatus()
-            .map { status =>
-              if (status.validatorInfo.votingPower.toDouble == 0) {
-                throw Status.FAILED_PRECONDITION
-                  .withDescription(
-                    s"CometBFT node is not a validator; voting power is 0."
-                  )
-                  .asRuntimeException()
-              }
-            },
-          logger,
-        )
-      )
-      .getOrElse({
-        logger.info("No CometBFT node found, so not waiting on CometBFT validator.")
-        Future.unit
-      })
-  }
-
-  private def waitUntilCometBftNodeHasCaughtUp(activeNode: LocalSynchronizerNode) = {
-    activeNode.cometbftNode
-      .map(_.cometBftClient)
-      .map(cometBftClient =>
-        retryProvider.waitUntil(
-          RetryFor.WaitingOnInitDependency,
-          "cometbft_up_to_date",
-          "CometBFT node has caught up",
-          cometBftClient
-            .nodeStatus()
-            .map { status =>
-              if (status.syncInfo.catchingUp) {
-                throw Status.FAILED_PRECONDITION
-                  .withDescription(
-                    s"CometBFT node is still catching up; currently at block ${status.syncInfo.latestBlockHeight}."
-                  )
-                  .asRuntimeException()
-              }
-            },
-          logger,
-        )
-      )
-      .getOrElse({
-        logger.info("No CometBFT node found, so not waiting on CometBFT sync.")
-        Future.unit
-      })
-  }
-
   /** Private class to share svStore, dsoPartyHosting, and global domain-id
     * across utility methods.
     */
@@ -935,6 +897,7 @@ class JoiningNodeInitializer(
                   retryProvider,
                   loggerFactory,
                   config.scan,
+                  packageVersionSupport,
                 )
                 dsoAutomation <- newSvDsoAutomationService(
                   svStore,
@@ -1015,7 +978,6 @@ class JoiningNodeInitializer(
 
     private def startHostingDsoPartyInParticipant(): Future[Unit] = {
       dsoPartyHosting
-        // TODO(DACH-NY/canton-network-node#5364): consider inlining the relevant parts from DsoPartyHosting
         .hostPartyOnOwnParticipant(
           config.domains.global.alias,
           synchronizerId,
