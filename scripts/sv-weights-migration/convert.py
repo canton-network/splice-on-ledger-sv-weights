@@ -14,12 +14,15 @@ Usage: ./convert.py approved-sv-id-values.DevNet.yaml > sv-right-owners.DevNet.j
 """
 import collections, json, re, sys
 from decimal import Decimal, ROUND_CEILING
+from typing import Any
 import yaml
 
+Json = dict[str, Any]
+
 text = open(sys.argv[1]).read()
-svs = yaml.safe_load(text)['approvedSvIdentities']
-num = lambda x: int(str(x).replace('_', ''))
-party = lambda name: f'{name}::1220' + '0' * 64  # the yaml has no SV and DSO party ids
+svs: list[Json] = yaml.safe_load(text)['approvedSvIdentities']
+def num(x: object) -> int: return int(str(x).replace('_', ''))
+def party(name: str) -> str: return f'{name}::1220' + '0' * 64  # the yaml has no SV and DSO party ids
 DSO = party('DSO')
 
 # PyYAML drops comments, so read the role from the `# <label> # <role>` comment of every beneficiary line, in file order.
@@ -31,22 +34,22 @@ for sv in svs:
         sv['entries'].append(dict(owner=b['svRightsOwnerName'], party=b['beneficiary'], weight=num(b['weight']),
                                   role=role.strip()))
 
-def is_escrow(e):
+def is_escrow(e: Json) -> bool:
     return e['role'].startswith('escrow party_id') or 'unassigned weight' in e['role']
 
-def ratio(weight, active_weight):
+def ratio(weight: int, active_weight: int) -> Decimal:
     """Rounded up, so that the mint floors it back to `weight`."""
     return (Decimal(weight) / Decimal(active_weight)).quantize(Decimal('1e-10'), ROUND_CEILING)
 
-def convert(owner):
-    entries_at = lambda sv: [e for e in sv['entries'] if e['owner'] == owner]
+def convert(owner: str) -> Json:
+    def entries_at(sv: Json) -> list[Json]: return [e for e in sv['entries'] if e['owner'] == owner]
     nodes = [sv for sv in svs if sv['svRightsOwnerName'] == owner or entries_at(sv)]
     own_nodes = [sv for sv in nodes if sv['svRightsOwnerName'] == owner]
     actives = [e['party'] for sv in nodes for e in entries_at(sv) if not is_escrow(e)]
     # The SV party of its own SV node, else its last active party, else `dso` until a vote sets one.
     owner_party = own_nodes[0]['party'] if own_nodes else actives[-1] if actives else DSO
 
-    def assignment(sv):
+    def assignment(sv: Json) -> Json:
         entries = entries_at(sv)
         if sv['svRightsOwnerName'] == owner:
             total, default = sv['weight'] - sum(e['weight'] for e in sv['entries'] if e['owner'] != owner), sv['party']
@@ -55,7 +58,7 @@ def convert(owner):
         escrow = [e for e in entries if is_escrow(e)]
         active = [e for e in entries if not is_escrow(e)]
         active_weight = total - sum(e['weight'] for e in escrow)
-        weights = collections.Counter()
+        weights: collections.Counter[str] = collections.Counter()
         for e in active:
             if e['party'] != default:
                 weights[e['party']] += e['weight']
@@ -73,7 +76,7 @@ result = {o: convert(o) for o in owners}
 
 # --- Checks.
 
-def check_valid(name, info):
+def check_valid(name: str, info: Json) -> None:
     """`svRightsOwnerInfoChecks`."""
     assignments = list(info['svNodeAssignments'].values())
     nodes = [a['svNodeName'] for a in assignments]
@@ -86,9 +89,10 @@ def check_valid(name, info):
         assert all(e['rewardWeight'] > 0 for e in escrow) and sum(e['rewardWeight'] for e in escrow) <= a['rewardWeight'], name
         assert len(escrow) <= 20, name
 
-def coupons_today(sv):
+def coupons_today(sv: Json) -> collections.Counter[str]:
     """`SvUtil.weightDistributionForSv`: beneficiaries in order, the rest to the SV party."""
-    rest, coupons = sv['weight'], collections.Counter()
+    rest: int = sv['weight']
+    coupons: collections.Counter[str] = collections.Counter()
     for e in sv['entries']:
         w = min(e['weight'], rest)
         coupons[e['party']] += w
@@ -96,10 +100,10 @@ def coupons_today(sv):
     coupons[sv['party']] += rest
     return +coupons
 
-def coupons_new(a):
+def coupons_new(a: Json) -> collections.Counter[str]:
     """`svRewardCouponWeights`: the escrow weights, the beneficiaries' floored ratios of the rest, the remainder to the
     default beneficiary."""
-    coupons = collections.Counter()
+    coupons: collections.Counter[str] = collections.Counter()
     for e in a['escrowBeneficiaries']:
         coupons[e['beneficiary']] += e['rewardWeight']
     active_weight = a['rewardWeight'] - sum(e['rewardWeight'] for e in a['escrowBeneficiaries'])
@@ -116,7 +120,7 @@ for name, info in result.items():
 for sv in svs:
     here = [a for info in result.values() for a in info['svNodeAssignments'].values() if a['svNodeName'] == sv['name']]
     assert sum(a['rewardWeight'] for a in here) == sv['weight'], f"Total weight changed at {sv['name']}"
-    got = sum((coupons_new(a) for a in here), collections.Counter())
+    got: collections.Counter[str] = sum((coupons_new(a) for a in here), collections.Counter())
     assert got == coupons_today(sv), f"Coupons changed at {sv['name']}: {got} != {coupons_today(sv)}"
 print(f"OK: {len(result)} owners, {sum(len(i['svNodeAssignments']) for i in result.values())} assignments, {len(svs)} SV nodes;"
       " total weight and coupons per SV node and party equal today", file=sys.stderr)
