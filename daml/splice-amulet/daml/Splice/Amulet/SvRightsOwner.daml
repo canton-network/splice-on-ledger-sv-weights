@@ -11,8 +11,8 @@ import DA.Map (Map)
 import qualified DA.Map as Map
 import DA.TextMap (TextMap)
 import qualified DA.TextMap as TextMap
-import Splice.Types (ForDso(..))
-import Splice.Util (HasCheckedFetch(..), Patchable(..), patchListAsScalar, patchScalar, require)
+import Splice.TokenStandard.Utils (textMapValues)
+import Splice.Util (Patchable(..), patchListAsScalar, patchScalar, require)
 
 data SvRightsOwnerKey = SvRightsOwnerKey with
     dso : Party
@@ -82,7 +82,7 @@ data BeneficiaryInfo = BeneficiaryInfo
 svRightsOwnerInfoChecks : [(SvRightsOwnerInfo -> Bool, Text)]
 svRightsOwnerInfoChecks =
   [ (\SvRightsOwnerInfo{..} -> not $ TextMap.null svNodeAssignments, "SV rights owner has at least one SV node assignment")
-  , (\SvRightsOwnerInfo{..} -> unique $ map ((.svNodeName) . snd) $ TextMap.toList svNodeAssignments, "SV rights owner has at most one SV node assignment per SV node")
+  , (\SvRightsOwnerInfo{..} -> unique $ map (.svNodeName) $ textMapValues svNodeAssignments, "SV rights owner has at most one SV node assignment per SV node")
   ] <> map (\(check, message) -> (all check . (.svNodeAssignments), message)) svNodeAssignmentChecks
 
 svNodeAssignmentChecks : [(SvNodeAssignment -> Bool, Text)]
@@ -111,19 +111,16 @@ requireValidSvRightsOwnerInfo info =
 -- including the escrowed weights for the escrow beneficiaries. Parties with a zero weight, e.g., due to rounding down, are left out.
 svRewardCouponWeights : SvNodeAssignment -> Map Party Int
 svRewardCouponWeights assignment@SvNodeAssignment{..} =
-  Map.filter (> 0) $ Map.unionWith (+) escrowWeights $ Map.insertWith (+) defaultBeneficiary remainingWeight beneficiaryWeights
+  Map.filter (> 0) $ Map.fromListWithR (+) $ (defaultBeneficiary, remainingWeight) :: beneficiaryWeights <> escrowWeights
   where
-    escrowWeights = Map.fromListWithR (+) $ map (\escrow -> (escrow.beneficiary, escrow.rewardWeight)) escrowBeneficiaries
+    escrowWeights = [(escrow.beneficiary, escrow.rewardWeight) | escrow <- escrowBeneficiaries]
     activeRewardWeight = rewardWeight - escrowedRewardWeight assignment
-    remainingWeight = activeRewardWeight - sum beneficiaryWeights
-    beneficiaryWeights = Map.fromListWithR (+) $ map (\BeneficiaryInfo{..} -> (beneficiary, floor (intToDecimal activeRewardWeight * rewardRatio))) beneficiaries
+    remainingWeight = activeRewardWeight - sum (map snd beneficiaryWeights)
+    beneficiaryWeights = [(beneficiary, floor (intToDecimal activeRewardWeight * rewardRatio)) | BeneficiaryInfo{..} <- beneficiaries]
 
 
 -- instances
 ------------
-
-instance HasCheckedFetch SvRightsOwner ForDso where
-  contractGroupId SvRightsOwner{dso} = ForDso with dso
 
 instance Patchable SvRightsOwnerInfo where
   patch new base current = SvRightsOwnerInfo
