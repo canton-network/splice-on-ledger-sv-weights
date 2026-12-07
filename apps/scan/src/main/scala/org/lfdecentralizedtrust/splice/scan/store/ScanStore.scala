@@ -201,6 +201,13 @@ trait ScanStore
     Option[ContractWithState[splice.ans.AnsEntry.ContractId, splice.ans.AnsEntry]]
   ]
 
+  def listSvRightsOwnersByParty(partyId: PartyId)(implicit tc: TraceContext): Future[
+    Seq[ContractWithState[
+      splice.amulet.svrightsowner.SvRightsOwner.ContractId,
+      splice.amulet.svrightsowner.SvRightsOwner,
+    ]]
+  ]
+
   def lookupTransferPreapprovalByParty(
       partyId: PartyId
   )(implicit tc: TraceContext): Future[
@@ -417,6 +424,9 @@ object ScanStore {
               validatorLicenseRoundsCollected = Some(roundsCollected.orElse(0L)),
               validator = Some(PartyId.tryFromProtoPrimitive(contract.payload.validator)),
             )
+        },
+        mkFilter(splice.amulet.svrightsowner.SvRightsOwner.COMPANION)(co => co.payload.dso == dso) {
+          ScanAcsStoreRowData(_)
         },
         mkFilter(splice.dso.svstate.SvNodeState.COMPANION)(co => co.payload.dso == dso) {
           contract =>

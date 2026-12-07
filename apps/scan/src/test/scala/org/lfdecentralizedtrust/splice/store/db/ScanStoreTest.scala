@@ -78,6 +78,50 @@ abstract class ScanStoreTest
     with AmuletTransferUtil {
 
   "ScanStore" should {
+    "listSvRightsOwnersByParty" should {
+      "return all active contracts belonging to the requested party" in {
+        import splice.amulet.svrightsowner.{SvNodeAssignment, SvRightsOwner, SvRightsOwnerInfo}
+
+        def owner(name: String, party: PartyId) = contract(
+          identifier = SvRightsOwner.TEMPLATE_ID_WITH_PACKAGE_ID,
+          contractId = new SvRightsOwner.ContractId(nextCid()),
+          payload = new SvRightsOwner(
+            dsoParty.toProtoPrimitive,
+            name,
+            new SvRightsOwnerInfo(
+              party.toProtoPrimitive,
+              Map(
+                "assignment-1" -> new SvNodeAssignment(
+                  "operator",
+                  1L,
+                  java.util.List.of(),
+                  java.util.List.of(),
+                  party.toProtoPrimitive,
+                )
+              ).asJava,
+            ),
+          ),
+        )
+        val first = owner("first", userParty(1))
+        val second = owner("second", userParty(1))
+        val other = owner("other", userParty(2))
+        for {
+          store <- mkStore()
+          _ <- dummyDomain.create(first)(store.multiDomainAcsStore)
+          _ <- dummyDomain.create(second)(store.multiDomainAcsStore)
+          _ <- dummyDomain.create(other)(store.multiDomainAcsStore)
+          matches <- store.listSvRightsOwnersByParty(userParty(1))
+          missing <- store.listSvRightsOwnersByParty(userParty(3))
+          _ <- dummyDomain.archive(first)(store.multiDomainAcsStore)
+          remaining <- store.listSvRightsOwnersByParty(userParty(1))
+        } yield {
+          matches.map(_.contract).toSet shouldBe Set(first, second)
+          missing shouldBe empty
+          remaining.map(_.contract) shouldBe Seq(second)
+        }
+      }
+    }
+
     "getTotalPurchasedMemberTraffic" should {
 
       "return the sum over all traffic contracts for the member" in {
