@@ -66,8 +66,8 @@ class HttpScanHandlerBulkStorageTest extends AnyWordSpec with BaseTest {
   private def handler(
       bulkStorage: Option[BulkStorageReader],
       publicUrlO: Option[Uri] = None,
+      scanStore: ScanStore = mock[ScanStore],
   ): HttpScanHandler = {
-    val scanStore = mock[ScanStore]
     val storeWithIngestion = mock[AppStoreWithIngestion[ScanStore]]
     when(storeWithIngestion.store).thenReturn(scanStore)
 
@@ -179,6 +179,26 @@ class HttpScanHandlerBulkStorageTest extends AnyWordSpec with BaseTest {
         )(TraceContext.empty)
         .futureValue
     ) { case ScanResource.GetBulkObjectsProgressResponseOK(value) => value }
+
+  "SV rights owner lookup" should {
+    "return 404 when no contracts match" in {
+      val scanStore = mock[ScanStore]
+      val party = PartyId.tryFromProtoPrimitive("owner::dummy")
+      when(
+        scanStore
+          .listSvRightsOwnersByParty(org.mockito.ArgumentMatchers.eq(party))(any[TraceContext])
+      )
+        .thenReturn(Future.successful(Seq.empty))
+      val response = handler(None, scanStore = scanStore)
+        .listSvRightsOwnersByParty(ScanResource.ListSvRightsOwnersByPartyResponse)(
+          party.toProtoPrimitive
+        )(tc)
+        .futureValue
+      response shouldBe ScanResource.ListSvRightsOwnersByPartyResponse.NotFound(
+        definitions.ErrorResponse(s"No SvRightsOwner found for party: ${party.toProtoPrimitive}")
+      )
+    }
+  }
 
   "HttpScanHandler bulk-storage endpoints" should {
     "return UNIMPLEMENTED when bulk storage is not configured for checksum lookups" in {

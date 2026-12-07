@@ -21,6 +21,7 @@ import com.digitalasset.canton.resource.DbStorage
 import com.digitalasset.canton.resource.DbStorage.Implicits.BuilderChain.toSQLActionBuilderChain
 import com.digitalasset.canton.topology.{ParticipantId, PartyId, SynchronizerId}
 import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.FeaturedAppRight
+import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.svrightsowner.SvRightsOwner
 import org.lfdecentralizedtrust.splice.codegen.java.splice.amuletrules.{
   AmuletRules,
   TransferPreapproval,
@@ -414,6 +415,26 @@ class DbScanStore private (
         )
     } yield contractWithStateFromRow(AnsEntry.COMPANION)(row)).value
   }
+
+  override def listSvRightsOwnersByParty(partyId: PartyId)(implicit
+      tc: TraceContext
+  ): Future[Seq[ContractWithState[SvRightsOwner.ContractId, SvRightsOwner]]] =
+    waitUntilAcsIngested {
+      storage
+        .query(
+          selectFromAcsTableWithState(
+            ScanTables.acsTableName,
+            acsStoreId,
+            domainMigrationId,
+            SvRightsOwner.COMPANION,
+            additionalWhere =
+              sql"""and create_arguments->'info'->>'rightsOwnerParty' = ${partyId.toProtoPrimitive}""",
+            orderLimit = sql"""order by event_number""",
+          ),
+          "listSvRightsOwnersByParty",
+        )
+        .map(_.map(contractWithStateFromRow(SvRightsOwner.COMPANION)(_)))
+    }
 
   override def lookupTransferPreapprovalByParty(
       partyId: PartyId

@@ -1017,6 +1017,28 @@ paths:
               schema:
                 "$ref": "#/components/schemas/LookupFeaturedAppRightResponse"
 
+  /v0/sv-rights-owners/by-party/{party}:
+    get:
+      tags: [external, scan]
+      x-jvm-package: scan
+      operationId: "listSvRightsOwnersByParty"
+      description: Return all active SV rights owner contracts for the given rights owner party.
+      parameters:
+        - name: "party"
+          in: "path"
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Active contracts matching the party.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSvRightsOwnersByPartyResponse"
+        "404":
+          $ref: "../../../../common/src/main/openapi/common-external.yaml#/components/responses/404"
+
   /v0/transfer-preapprovals/by-party/{party}:
     get:
       tags: [internal, scan]
@@ -3408,6 +3430,14 @@ components:
       properties:
         entry:
           "$ref": "#/components/schemas/AnsEntry"
+    ListSvRightsOwnersByPartyResponse:
+      type: object
+      required: ["rights_owners"]
+      properties:
+        rights_owners:
+          type: array
+          items:
+            "$ref": "../../../../common/src/main/openapi/common-internal.yaml#/components/schemas/ContractWithState"
     LookupTransferPreapprovalByPartyResponse:
       description: A Daml contract of template `Splice.AmuletRules:TransferPreapproval`.
       type: object
