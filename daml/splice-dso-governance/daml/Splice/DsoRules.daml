@@ -2716,13 +2716,28 @@ requireWellformedAction config act = case act of
     SRARC_RegisterSynchronizer _ -> pure ()
     SRARC_UpdateSynchronizerRegistration _ -> pure ()
     SRARC_ArchiveSynchronizerRegistration _ -> pure ()
-    SRARC_MigrateToOnLedgerSvRightsOwners _ -> pure ()
-    SRARC_AddSvRightsOwner _ -> pure ()
-    SRARC_RemoveSvRightsOwner _ -> pure ()
-    SRARC_UpdateSvRightsOwnerInfo _ -> pure ()
+    SRARC_MigrateToOnLedgerSvRightsOwners arg ->
+      forA_ (TextMap.toList arg.svRightsOwners) $ \(name, info) -> do
+        TextLimits.requireMaxLength "name" TextLimits.maxIdentifierLength name
+        requireWellformedSvRightsOwnerInfo info
+    SRARC_AddSvRightsOwner arg -> do
+      TextLimits.requireMaxLength "name" TextLimits.maxIdentifierLength arg.name
+      requireWellformedSvRightsOwnerInfo arg.info
+    SRARC_RemoveSvRightsOwner arg ->
+      TextLimits.requireMaxLength "name" TextLimits.maxIdentifierLength arg.name
+    SRARC_UpdateSvRightsOwnerInfo arg -> do
+      TextLimits.requireMaxLength "name" TextLimits.maxIdentifierLength arg.name
+      requireWellformedSvRightsOwnerInfo arg.baseInfo
+      requireWellformedSvRightsOwnerInfo arg.newInfo
   ARC_AmuletRules _ -> pure ()
   ARC_AnsEntryContext _ _ -> pure ()
   ExtActionRequiringConformation _ -> pure ()
+
+requireWellformedSvRightsOwnerInfo : SvRightsOwnerInfo -> Update ()
+requireWellformedSvRightsOwnerInfo info =
+  forA_ (TextMap.toList info.svNodeAssignments) $ \(svNodeAssignmentId, assignment) -> do
+    TextLimits.requireMaxLength "svNodeAssignmentId" TextLimits.maxIdentifierLength svNodeAssignmentId
+    TextLimits.requireMaxLength "svNodeName" TextLimits.maxIdentifierLength assignment.svNodeName
 
 requireWellformedVote : DsoRulesConfig -> Vote -> Update ()
 requireWellformedVote config vote = do
