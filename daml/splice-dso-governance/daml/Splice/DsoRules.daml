@@ -4,21 +4,25 @@
 {-# LANGUAGE MultiWayIf #-}
 module Splice.DsoRules where
 
-import Prelude hiding (all)
+import Prelude hiding (all, sum)
 import DA.Action (void, unless)
 import DA.Assert
 import DA.Either (partitionEithers)
-import DA.Foldable (forA_, all)
+import DA.Foldable (forA_, all, sum)
 import DA.List as List hiding (all)
 import DA.Optional (isNone, fromSome, fromOptional, isSome)
+import DA.Map (Map)
 import qualified DA.Map as Map
 import DA.TextMap (TextMap)
+import qualified DA.TextMap as TextMap
+import DA.Set (Set)
 import qualified DA.Set as Set
 import qualified DA.Text as T
 import DA.Time
 
 import Splice.Amulet
 import Splice.Amulet.RewardAccountingV2 qualified as RewardAccountingV2
+import Splice.Amulet.SvRightsOwner
 import Splice.AmuletRules
 import Splice.ExternalPartyAmuletRules
 import Splice.GovernanceLock
@@ -117,7 +121,9 @@ data DsoRules_ActionRequiringConfirmation
   | SRARC_SetConfig DsoRules_SetConfig
     -- ^ Voted action to change the `DsoRulesConfig`. Not idempotent.
   | SRARC_UpdateSvRewardWeight DsoRules_UpdateSvRewardWeight
-    -- ^ Voted action to update the reward weight of an SV.
+    -- ^ Voted action to update the reward weight of an SV node operator under legacy SV reward system.
+    -- Obsolete after MigrateToOnLedgerSvRightsOwners.
+    -- TODO(canton-network/splice#7117): Deprecate in phase 4.
   | SRARC_CreateExternalPartyAmuletRules DsoRules_CreateExternalPartyAmuletRules
     -- ^ Create ExternalPartyAmuletRules contract if it has not been created as part of network bootstrapping.
   | SRARC_CreateTransferCommandCounter DsoRules_CreateTransferCommandCounter
@@ -138,6 +144,15 @@ data DsoRules_ActionRequiringConfirmation
     -- ^ Voted action to offboard a dedicated synchronizer by archiving it.
   | SRARC_CreateUnclaimedRewardsBurnInstruction DsoRules_CreateUnclaimedRewardsBurnInstruction
     -- ^ Voted action to burn from the UnclaimedReward pool.
+  | SRARC_MigrateToOnLedgerSvRightsOwners DsoRules_MigrateToOnLedgerSvRightsOwners
+    -- ^ One-time voted action to move the SV rights owners from the off-ledger configuration
+    -- of the SV node operators onto the ledger.
+  | SRARC_AddSvRightsOwner DsoRules_AddSvRightsOwner
+    -- ^ Voted action to add an SV rights owner.
+  | SRARC_RemoveSvRightsOwner DsoRules_RemoveSvRightsOwner
+    -- ^ Voted action to remove an SV rights owner.
+  | SRARC_UpdateSvRightsOwnerInfo DsoRules_UpdateSvRightsOwnerInfo
+    -- ^ Voted action to update the info of an SV rights owner.
   deriving (Eq, Show, Serializable)
 
 data AnsEntryContext_ActionRequiringConfirmation
@@ -152,6 +167,10 @@ data SvInfo = SvInfo with
     name : Text -- ^ Human-readable name; must be unique.
     joinedAsOfRound : Round -- ^ Round in which the SV joined
     svRewardWeight : Int -- ^ Weight of the SV in the SV reward distribution.
+      -- Deprecated in favor of `SvNodeAssignment.rewardWeight`.
+      -- This field `SvInfo.svRewardWeight` is required to be zero
+      -- once SV rights owners are tracked on-ledger, as SV node operators do not earn rewards
+      -- in their own right.
     participantId : Text -- ^ Participant ID of the SV, stored here as PartyToParticipant mappings are tracked via state on the DsoRules + SvOnboardingConfirmed contracts.
   deriving (Eq, Show, Serializable)
 
@@ -275,6 +294,55 @@ data DsoRules_ExecuteUnclaimedRewardsBurnInstructionResult = DsoRules_ExecuteUnc
 data DsoRules_ExpireUnclaimedRewardsBurnInstructionResult = DsoRules_ExpireUnclaimedRewardsBurnInstructionResult {}
   deriving (Serializable)
 
+data DsoRules_MigrateToOnLedgerSvRightsOwnersResult = DsoRules_MigrateToOnLedgerSvRightsOwnersResult with
+    instruction : ContractId MigrateToOnLedgerSvRightsOwnersInstruction
+  deriving (Serializable)
+
+data DsoRules_ExecuteMigrateToOnLedgerSvRightsOwnersInstructionResult = DsoRules_ExecuteMigrateToOnLedgerSvRightsOwnersInstructionResult with
+    newDsoRules : ContractId DsoRules
+    svRightsOwners : TextMap (ContractId SvRightsOwner, TextMap (ContractId SvRightsOwnerRewardState))
+  deriving (Serializable)
+
+data DsoRules_ExpireMigrateToOnLedgerSvRightsOwnersInstructionResult = DsoRules_ExpireMigrateToOnLedgerSvRightsOwnersInstructionResult
+  deriving (Serializable)
+
+data DsoRules_AddSvRightsOwnerResult = DsoRules_AddSvRightsOwnerResult with
+    instruction : ContractId AddSvRightsOwnerInstruction
+  deriving (Serializable)
+
+data DsoRules_ExecuteAddSvRightsOwnerInstructionResult = DsoRules_ExecuteAddSvRightsOwnerInstructionResult with
+    newDsoRules : ContractId DsoRules
+    svRightsOwner : ContractId SvRightsOwner
+    svRewardStates : TextMap (ContractId SvRightsOwnerRewardState)
+  deriving (Serializable)
+
+data DsoRules_ExpireAddSvRightsOwnerInstructionResult = DsoRules_ExpireAddSvRightsOwnerInstructionResult
+  deriving (Serializable)
+
+data DsoRules_RemoveSvRightsOwnerResult = DsoRules_RemoveSvRightsOwnerResult with
+    newDsoRules : ContractId DsoRules
+  deriving (Serializable)
+
+data DsoRules_UpdateSvRightsOwnerInfoResult = DsoRules_UpdateSvRightsOwnerInfoResult with
+    instruction : ContractId UpdateSvRightsOwnerInfoInstruction
+  deriving (Serializable)
+
+data DsoRules_ExecuteUpdateSvRightsOwnerInfoInstructionResult = DsoRules_ExecuteUpdateSvRightsOwnerInfoInstructionResult with
+    svRightsOwner : ContractId SvRightsOwner
+    svRewardStates : TextMap (ContractId SvRightsOwnerRewardState)
+  deriving (Serializable)
+
+data DsoRules_ExpireUpdateSvRightsOwnerInfoInstructionResult = DsoRules_ExpireUpdateSvRightsOwnerInfoInstructionResult
+  deriving (Serializable)
+
+data DsoRules_UpdateSvRightsOwnerBeneficiariesResult = DsoRules_UpdateSvRightsOwnerBeneficiariesResult with
+    svRightsOwner : ContractId SvRightsOwner
+  deriving (Serializable)
+
+data DsoRules_UpdateSvRightsOwnerPartyResult = DsoRules_UpdateSvRightsOwnerPartyResult with
+    svRightsOwner : ContractId SvRightsOwner
+  deriving (Serializable)
+
 data DsoRules_OnboardValidatorResult = DsoRules_OnboardValidatorResult with
     validatorLicense : ContractId ValidatorLicense
   deriving (Serializable)
@@ -351,6 +419,11 @@ data DsoRules_ReceiveSvRewardCouponResult = DsoRules_ReceiveSvRewardCouponResult
     svRewardCoupons : [ContractId SvRewardCoupon]
   deriving (Serializable)
 
+data DsoRules_ReceiveSvRewardCouponV2Result = DsoRules_ReceiveSvRewardCouponV2Result with
+    svRewardStates : TextMap (ContractId SvRightsOwnerRewardState)
+    svRewardCoupons : TextMap (Map Party (ContractId SvRewardCoupon))
+  deriving (Serializable)
+
 data DsoRules_ClaimExpiredRewardsResult = DsoRules_ClaimExpiredRewardsResult with
     unclaimedReward: Optional (ContractId UnclaimedReward)
   deriving (Serializable)
@@ -409,6 +482,9 @@ data DsoRules_MergeMemberTrafficContractsResult = DsoRules_MergeMemberTrafficCon
 
 data DsoRules_MergeSvRewardStateResult = DsoRules_MergeSvRewardStateResult with
     svRewardState : ContractId SvRewardState
+  deriving (Serializable)
+
+data DsoRules_PurgeStaleSvRewardStatesResult = DsoRules_PurgeStaleSvRewardStatesResult
   deriving (Serializable)
 
 data DsoRules_PruneAmuletConfigScheduleResult = DsoRules_PruneAmuletConfigScheduleResult with
@@ -647,16 +723,20 @@ data TrafficState = TrafficState with
 template DsoRules with
     dso : Party
     epoch : Int
-    svs : Map.Map Party SvInfo
+    svs : Map.Map Party SvInfo -- ^ The SV node operators
     offboardedSvs : Map.Map Party OffboardedSvInfo
     dsoDelegate : Party
       -- ^ __Deprecated__ in favor of delegateless automation.
     config : DsoRulesConfig
     initialTrafficState: Map.Map Text TrafficState -- ^ Map from participant/mediator ID to its traffic state at the time of synchronizer bootstrapping. Used for testing, empty in prod.
     isDevNet : Bool
+    svRightsOwners : Optional (Set Text) -- ^ The current SV rights owners.
   where
     ensure
       config.numUnclaimedRewardsThreshold > 0
+      -- There must be at least one SV rights owner if we are using on-ledger SV rights owners.
+      && optional True ((>= 1) . Set.size) svRightsOwners
+      && (isNone svRightsOwners || all ((== 0) . (.svRewardWeight)) svs)
 
     -- NOTE: the svs are not direct signatories as that would not give us the right fault-tolerance wrt
     -- validating choices on this contract. Instead, the svs are indirect signatories by being
@@ -672,6 +752,7 @@ template DsoRules with
         newSvParty : Party
         newSvName : Text
         newSvRewardWeight : Int
+          -- ^ Legacy SV operator reward weight. Must be zero after SV rights owners migration.
         newSvParticipantId : Text
         joinedAsOfRound : Round
       controller dso
@@ -709,6 +790,7 @@ template DsoRules with
               config
               initialTrafficState
               isDevNet
+              svRightsOwners
 
             return DsoRules_OffboardSvResult with ..
 
@@ -1148,6 +1230,7 @@ template DsoRules with
         newRewardWeight : Int
       controller dso
       do
+        requireNoOnLedgerSvRightsOwners this
         require "New reward weight is positive" (newRewardWeight >= 0)
         case Map.lookup svParty svs of
           None -> fail "SV party is not registered"
@@ -1334,6 +1417,8 @@ template DsoRules with
         newSvName : Text
         newParticipantId : Text
         newSvRewardWeight : Int
+          -- ^ Legacy SV operator reward weight. Must be zero for onboarding to complete after
+          -- SV rights owners migration.
         reason : Text
       controller dso
       do
@@ -1561,6 +1646,7 @@ template DsoRules with
     ---------------------------------------------------------
 
     nonconsuming choice DsoRules_ReceiveSvRewardCoupon : DsoRules_ReceiveSvRewardCouponResult
+      -- ^ Legacy SV reward minting. Refused once SV rights owners are on-ledger; `DsoRules_ReceiveSvRewardCouponV2` takes over.
       with
         sv : Party
         openRoundCid : ContractId OpenMiningRound
@@ -1568,6 +1654,7 @@ template DsoRules with
         beneficiaries : [(Party, Int)]
       controller sv
       do
+        requireNoOnLedgerSvRightsOwners this
         case Map.lookup sv svs of
           None -> fail "SV is not an SV"
           Some info -> do
@@ -1603,11 +1690,67 @@ template DsoRules with
                 beneficiary
                 weight
                 round = openRound.round
+                svRightsOwnerName = None
 
             return DsoRules_ReceiveSvRewardCouponResult with
                 svRewardState = newRewardStateCid
                 svRewardCoupons = couponCids
 
+    nonconsuming choice DsoRules_ReceiveSvRewardCouponV2 : DsoRules_ReceiveSvRewardCouponV2Result
+      -- ^ Mint the SV reward coupons of one open round for the given SV rights owners: one coupon per
+      -- beneficiary, the remainder to the default beneficiary and the escrowed weights to the escrow
+      -- beneficiaries. Only the SV node operator hosting them may exercise it, once per round and SV node assignment.
+      with
+        svOperator : Party
+        openRoundCid : ContractId OpenMiningRound
+        svRightsOwnerRewardInputs : TextMap (ContractId SvRightsOwner, ContractId SvRightsOwnerRewardState)
+          -- ^ The SV rights owners to mint rewards for, keyed by their name,
+          -- together with the reward states for the assignments to this operator.
+      controller svOperator
+      do
+        requireOnLedgerSvRightsOwners this
+        svOperatorInfo <- getSvInfo svOperator this
+        now <- getTime
+        openRound <- fetchReferenceData (ForDso with dso) openRoundCid
+        require "OpenRound is open" (openRound.opensAt <= now)
+
+        require "There is at least one SV rights owner to mint for" (not $ TextMap.null svRightsOwnerRewardInputs)
+        outputs <- TSU.textMapTraverseWithKey svRightsOwnerRewardInputs $ \svRightsOwnerName (svRightsOwnerCid, rewardStateCid) -> do
+          let forSv = ForSv with dso; svName = svRightsOwnerName
+          SvRightsOwner{info} <- fetchChecked forSv svRightsOwnerCid
+          rewardState@SvRightsOwnerRewardState{svNodeAssignmentId, state} <- fetchAndArchive forSv rewardStateCid
+          assignment <- optional (fail ("SV node assignment " <> show svNodeAssignmentId <> " of SV rights owner " <> show svRightsOwnerName <> " does not exist")) pure $
+            TextMap.lookup svNodeAssignmentId info.svNodeAssignments
+          require ("SV node assignment " <> show svNodeAssignmentId <> " of SV rights owner " <> show svRightsOwnerName <> " mints through SV node " <> show svOperatorInfo.name) $
+            assignment.svNodeName == svOperatorInfo.name
+          require
+            ("Round " <> show openRound.round <> " is greater than the last round a reward has been received for " <> show state.lastRoundCollected)
+            (state.lastRoundCollected < openRound.round)
+
+          let couponWeights = svRewardCouponWeights assignment
+          newRewardStateCid <- create rewardState with
+            state = RewardState with
+              lastRoundCollected = openRound.round
+              numRoundsCollected = state.numRoundsCollected + 1
+              numRoundsMissed =
+                state.numRoundsMissed + (openRound.round.number - state.lastRoundCollected.number - 1)
+              numCouponsIssued = state.numCouponsIssued + Map.size couponWeights
+
+          couponCids <- forA (Map.toList couponWeights) $ \(beneficiary, weight) -> do
+            couponCid <- create SvRewardCoupon with
+              dso
+              sv = info.rightsOwnerParty
+              beneficiary
+              weight
+              round = openRound.round
+              svRightsOwnerName = Some svRightsOwnerName
+            pure (beneficiary, couponCid)
+
+          pure (newRewardStateCid, Map.fromList couponCids)
+
+        return DsoRules_ReceiveSvRewardCouponV2Result with
+          svRewardStates = fmap fst outputs
+          svRewardCoupons = fmap snd outputs
 
     -- Batch expiry of unclaimed rewards for a specific claimed round
     -----------------------------------------------------------------
@@ -1881,6 +2024,23 @@ template DsoRules with
          cid <- create $ maximumOn (\state -> state.state.lastRoundCollected) rewardStates
          pure $ DsoRules_MergeSvRewardStateResult cid
 
+    nonconsuming choice DsoRules_PurgeStaleSvRewardStates : DsoRules_PurgeStaleSvRewardStatesResult
+      -- ^ Archive legacy reward states left behind by SV node operators offboarded before
+      -- migration to on-ledger SV rights owners.
+      with
+        offboardedSvRewardStateCids : TextMap (ContractId SvRewardState)
+        sv : Optional Party
+      controller sv
+      do
+        requireOnLedgerSvRightsOwners this
+        _ <- getAndValidateSvParty this sv
+        require "Number of SvRewardState contracts to purge is >= 1" (TextMap.size offboardedSvRewardStateCids >= 1)
+        forA_ (TextMap.toList offboardedSvRewardStateCids) $ \(svName, rewardStateCid) -> do
+          require ("Leftover SvRewardState of offboarded SV " <> show svName <> " must belong to an SV in offboardedSvs") $
+            any (\info -> info.name == svName) (Map.values offboardedSvs)
+          fetchAndArchive (ForSv with dso; svName) rewardStateCid
+        pure DsoRules_PurgeStaleSvRewardStatesResult
+
     -- __Deprecated__ AmuletConfigSchedule futureValues is not used anymore.
     nonconsuming choice DsoRules_PruneAmuletConfigSchedule : DsoRules_PruneAmuletConfigScheduleResult
       with
@@ -2120,6 +2280,313 @@ template DsoRules with
         void $ fetchAndArchive (ForDso with dso) dedicatedSynchronizerCid
         pure DsoRules_ArchiveSynchronizerRegistrationResult {}
 
+    nonconsuming choice DsoRules_MigrateToOnLedgerSvRightsOwners : DsoRules_MigrateToOnLedgerSvRightsOwnersResult
+      with
+        svRightsOwners : TextMap SvRightsOwnerInfo
+          -- ^ The complete set of SV rights owners, keyed by their name.
+      controller dso
+      do
+        requireMigratableToOnLedgerSvRightsOwners this svRightsOwners
+        now <- getTime
+        instruction <- create MigrateToOnLedgerSvRightsOwnersInstruction with
+          dso
+          svRightsOwners
+          expiresAt = now `addRelTime` hours 4
+        pure DsoRules_MigrateToOnLedgerSvRightsOwnersResult with instruction
+
+    choice DsoRules_ExecuteMigrateToOnLedgerSvRightsOwnersInstruction : DsoRules_ExecuteMigrateToOnLedgerSvRightsOwnersInstructionResult
+      with
+        instructionCid : ContractId MigrateToOnLedgerSvRightsOwnersInstruction
+        svOperatorRewardStateCids : TextMap (ContractId SvRewardState)
+          -- ^ The `SvRewardState` contracts of the SV node operators, keyed by the operator's name.
+        svOperator : Party
+      controller svOperator
+      do
+        _ <- getAndValidateSvParty this (Some svOperator)
+        instruction <- fetchAndArchive (ForDso with dso) instructionCid
+        assertWithinDeadline "migrateToOnLedgerSvRightsOwnersInstruction.expiresAt" instruction.expiresAt
+        requireMigratableToOnLedgerSvRightsOwners this instruction.svRightsOwners
+        require "Reward states are provided for exactly the SV node operators" $
+          Set.fromList (map fst $ TextMap.toList svOperatorRewardStateCids) == getSvOperatorNames this
+        svOperatorRewardStates <- forA (TextMap.toList svOperatorRewardStateCids) $ \(svName, rewardStateCid) -> do
+          rewardState <- fetchAndArchive (ForSv with dso; svName) rewardStateCid
+          pure (svName, rewardState.state)
+        svRightsOwners <- forA (TextMap.toList instruction.svRightsOwners) $ \(svRightsOwnerName, info) -> do
+          svRightsOwner <- create SvRightsOwner with dso; name = svRightsOwnerName; info
+          -- Carry over the reward state of the SV node operator to preserve the round it last minted for.
+          svRewardStates <- forA (TextMap.toList info.svNodeAssignments) $ \(svNodeAssignmentId, assignment) -> do
+            state <- case lookup assignment.svNodeName svOperatorRewardStates of
+              None -> fail ("Reward state of SV node operator " <> show assignment.svNodeName <> " is not provided")
+              Some state -> pure state
+            svRewardState <- create SvRightsOwnerRewardState with dso; svRightsOwnerName; svNodeAssignmentId; state
+            pure (svNodeAssignmentId, svRewardState)
+          pure (svRightsOwnerName, (svRightsOwner, TextMap.fromList svRewardStates))
+        newDsoRules <- create this with
+          svs = fmap (\info -> info with svRewardWeight = 0) svs
+          svRightsOwners = Some $ Set.fromList $ map fst svRightsOwners
+        pure DsoRules_ExecuteMigrateToOnLedgerSvRightsOwnersInstructionResult with
+          newDsoRules
+          svRightsOwners = TextMap.fromList svRightsOwners
+
+    nonconsuming choice DsoRules_ExpireMigrateToOnLedgerSvRightsOwnersInstruction : DsoRules_ExpireMigrateToOnLedgerSvRightsOwnersInstructionResult
+      with
+        instructionCid : ContractId MigrateToOnLedgerSvRightsOwnersInstruction
+        svOperator : Party
+      controller svOperator
+      do
+        _ <- getAndValidateSvParty this (Some svOperator)
+        instruction <- fetchAndArchive (ForDso with dso) instructionCid
+        assertDeadlineExceeded "migrateToOnLedgerSvRightsOwnersInstruction.expiresAt" instruction.expiresAt
+        pure DsoRules_ExpireMigrateToOnLedgerSvRightsOwnersInstructionResult
+
+    nonconsuming choice DsoRules_AddSvRightsOwner : DsoRules_AddSvRightsOwnerResult
+      with
+        name : Text -- ^ The name of the SV rights owner to add; must not be in use.
+        info : SvRightsOwnerInfo
+      controller dso
+      do
+        requireOnLedgerSvRightsOwners this
+        requireSvRightsOwnerDoesNotExist this name
+        requireRewardNodeOperatorExists this info
+        requireValidSvRightsOwnerInfo info
+        now <- getTime
+        instruction <- create AddSvRightsOwnerInstruction with
+          dso
+          name
+          info
+          expiresAt = now `addRelTime` config.actionConfirmationTimeout
+        return DsoRules_AddSvRightsOwnerResult with instruction
+
+    choice DsoRules_ExecuteAddSvRightsOwnerInstruction : DsoRules_ExecuteAddSvRightsOwnerInstructionResult
+      with
+        instructionCid : ContractId AddSvRightsOwnerInstruction
+        openMiningRoundTriple : OpenMiningRoundTriple
+          -- ^ Determines the latest usable round; the new SV rights owner starts collecting rewards in the round after it.
+        svOperator : Party
+      controller svOperator
+      do
+        requireOnLedgerSvRightsOwners this
+        _ <- getAndValidateSvParty this (Some svOperator)
+        instruction <- fetchAndArchive (ForDso with dso) instructionCid
+        requireSvRightsOwnerDoesNotExist this instruction.name
+        requireRewardNodeOperatorExists this instruction.info
+        assertWithinDeadline "addSvRightsOwnerInstruction.expiresAt" instruction.expiresAt
+        validatedRounds <- validateOpenMiningRoundTriple dso openMiningRoundTriple
+        svRightsOwner <- create SvRightsOwner with dso; name = instruction.name; info = instruction.info
+        svRewardStates <- createSvRightsOwnerRewardStates dso instruction.name (map fst $ TextMap.toList instruction.info.svNodeAssignments) (Round $ validatedRounds.latestUsableRound.round.number + 1)
+        newDsoRules <- create this with
+          svRightsOwners = Set.insert instruction.name <$> svRightsOwners
+        return DsoRules_ExecuteAddSvRightsOwnerInstructionResult with ..
+
+    nonconsuming choice DsoRules_ExpireAddSvRightsOwnerInstruction : DsoRules_ExpireAddSvRightsOwnerInstructionResult
+      with
+        instructionCid : ContractId AddSvRightsOwnerInstruction
+        svOperator : Party
+      controller svOperator
+      do
+        requireOnLedgerSvRightsOwners this
+        _ <- getAndValidateSvParty this (Some svOperator)
+        instruction <- fetchAndArchive (ForDso with dso) instructionCid
+        assertDeadlineExceeded "addSvRightsOwnerInstruction.expiresAt" instruction.expiresAt
+        return DsoRules_ExpireAddSvRightsOwnerInstructionResult
+
+    choice DsoRules_RemoveSvRightsOwner : DsoRules_RemoveSvRightsOwnerResult
+      with
+        name : Text -- ^ The name of the SV rights owner to remove; must be in use.
+      controller dso
+      do
+        requireOnLedgerSvRightsOwners this
+        requireRemovableSvRightsOwner this name
+        (svRightsOwnerCid, svRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name)
+        -- Fetched via `fetchByKey` above
+        potentiallyUnsafeArchive svRightsOwnerCid
+        -- We archive the reward states together with the SV rights owner to avoid having to track
+        -- removed SV rights owners just to prevent them from minting the same round twice.
+        -- An SV rights owner re-added under the same name starts after the latest usable round, so it cannot mint a round twice.
+        archiveSvRightsOwnerRewardStates dso name (map fst $ TextMap.toList svRightsOwner.info.svNodeAssignments)
+        newDsoRules <- create this with
+          svRightsOwners = Set.delete name <$> svRightsOwners
+        return DsoRules_RemoveSvRightsOwnerResult with ..
+
+    nonconsuming choice DsoRules_UpdateSvRightsOwnerInfo : DsoRules_UpdateSvRightsOwnerInfoResult
+      with
+        name : Text -- ^ The name of the SV rights owner to update; must be in use.
+        baseInfo : SvRightsOwnerInfo
+          -- ^ The info that this vote was created against. Only the fields that differ between
+          -- `baseInfo` and `newInfo` are updated, so that concurrent changes to the other
+          -- fields are preserved.
+        newInfo : SvRightsOwnerInfo
+          -- ^ The target info.
+          -- The beneficiaries and default beneficiary of existing SV node assignments can't be modified using this choice.
+          -- SV rights owners can use DsoRules_UpdateSvRightsOwnerBeneficiaries instead.
+      controller dso
+      do
+        requireOnLedgerSvRightsOwners this
+        requireSvRightsOwnerExists this name
+        requireSameBeneficiaries baseInfo newInfo
+        requireRewardNodeOperatorExists this newInfo
+        requireValidSvRightsOwnerInfo newInfo
+        now <- getTime
+        instruction <- create UpdateSvRightsOwnerInfoInstruction with
+          dso
+          name
+          baseInfo
+          newInfo
+          expiresAt = now `addRelTime` config.actionConfirmationTimeout
+        return DsoRules_UpdateSvRightsOwnerInfoResult with instruction
+
+    nonconsuming choice DsoRules_ExecuteUpdateSvRightsOwnerInfoInstruction : DsoRules_ExecuteUpdateSvRightsOwnerInfoInstructionResult
+      with
+        instructionCid : ContractId UpdateSvRightsOwnerInfoInstruction
+        openMiningRoundTriple : OpenMiningRoundTriple
+          -- ^ Determines the latest usable round; added SV node assignments start collecting rewards in the round after it.
+        svOperator : Party
+      controller svOperator
+      do
+        requireOnLedgerSvRightsOwners this
+        _ <- getAndValidateSvParty this (Some svOperator)
+        instruction <- fetchAndArchive (ForDso with dso) instructionCid
+        requireSvRightsOwnerExists this instruction.name
+        assertWithinDeadline "updateSvRightsOwnerInfoInstruction.expiresAt" instruction.expiresAt
+        (svRightsOwnerCid, currentSvRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name = instruction.name)
+        -- Fetched via `fetchByKey` above
+        potentiallyUnsafeArchive svRightsOwnerCid
+        let info = patch instruction.newInfo instruction.baseInfo currentSvRightsOwner.info
+        requireSameBeneficiaries currentSvRightsOwner.info info
+        requireRewardNodeOperatorExists this info
+        requireValidSvRightsOwnerInfo info
+        svRightsOwner <- create currentSvRightsOwner with info
+        let removedAssignments = TextMap.filterWithKey (\svNodeAssignmentId _ -> not $ TextMap.member svNodeAssignmentId info.svNodeAssignments) currentSvRightsOwner.info.svNodeAssignments
+            addedSvNodeAssignmentIds = filter (\svNodeAssignmentId -> not $ TextMap.member svNodeAssignmentId currentSvRightsOwner.info.svNodeAssignments) (map fst $ TextMap.toList info.svNodeAssignments)
+        archiveSvRightsOwnerRewardStates dso instruction.name (map fst $ TextMap.toList removedAssignments)
+        validatedRounds <- validateOpenMiningRoundTriple dso openMiningRoundTriple
+        svRightsOwnerRewardStates <- createSvRightsOwnerRewardStates dso instruction.name addedSvNodeAssignmentIds (Round $ validatedRounds.latestUsableRound.round.number + 1)
+        return DsoRules_ExecuteUpdateSvRightsOwnerInfoInstructionResult with svRightsOwner; svRewardStates = svRightsOwnerRewardStates
+
+    nonconsuming choice DsoRules_ExpireUpdateSvRightsOwnerInfoInstruction : DsoRules_ExpireUpdateSvRightsOwnerInfoInstructionResult
+      with
+        instructionCid : ContractId UpdateSvRightsOwnerInfoInstruction
+        svOperator : Party
+      controller svOperator
+      do
+        requireOnLedgerSvRightsOwners this
+        _ <- getAndValidateSvParty this (Some svOperator)
+        instruction <- fetchAndArchive (ForDso with dso) instructionCid
+        assertDeadlineExceeded "updateSvRightsOwnerInfoInstruction.expiresAt" instruction.expiresAt
+        return DsoRules_ExpireUpdateSvRightsOwnerInfoInstructionResult
+
+    nonconsuming choice DsoRules_UpdateSvRightsOwnerBeneficiaries : DsoRules_UpdateSvRightsOwnerBeneficiariesResult
+      -- ^ Set the beneficiaries with which an SV rights owner shares its rewards.
+      --
+      -- In contrast to `DsoRules_UpdateSvRightsOwnerInfo`, this does not require a vote, as
+      -- SV rights owners are free to share their own rewards as they see fit.
+      with
+        name : Text -- ^ The name of the SV rights owner whose beneficiaries are set.
+        baseInfo : SvRightsOwnerInfo
+          -- ^ The info that this update was created against.
+        newInfo : SvRightsOwnerInfo
+          -- ^ The target info; only the beneficiaries and default beneficiaries of existing SV node assignments may differ from `baseInfo`.
+        rightsOwnerParty : Party -- ^ The party of the SV rights owner.
+      controller rightsOwnerParty
+      do
+        requireOnLedgerSvRightsOwners this
+        requireSvRightsOwnerExists this name
+        (svRightsOwnerCid, currentSvRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name)
+        -- Fetched via `fetchByKey` above
+        potentiallyUnsafeArchive svRightsOwnerCid
+        require "Beneficiaries are set by the SV rights owner itself" $
+          currentSvRightsOwner.info.rightsOwnerParty == rightsOwnerParty
+        let withoutBeneficiaries info = info with svNodeAssignments = fmap (\assignment -> assignment with beneficiaries = []; defaultBeneficiary = dso) info.svNodeAssignments
+        let info = patch newInfo baseInfo currentSvRightsOwner.info
+        require "Only beneficiaries are changed through DsoRules_UpdateSvRightsOwnerBeneficiaries" $
+          withoutBeneficiaries currentSvRightsOwner.info == withoutBeneficiaries info
+        requireValidSvRightsOwnerInfo info
+        svRightsOwner <- create currentSvRightsOwner with info
+        return DsoRules_UpdateSvRightsOwnerBeneficiariesResult with svRightsOwner
+
+    nonconsuming choice DsoRules_UpdateSvRightsOwnerParty : DsoRules_UpdateSvRightsOwnerPartyResult
+      -- ^ Rotate the party of an SV rights owner, e.g., to move it to a new key.
+      with
+        name : Text -- ^ The name of the SV rights owner whose party is rotated.
+        newRightsOwnerParty : Party -- ^ The new party; the default beneficiaries are not changed.
+        currentRightsOwnerParty : Party -- ^ The current party of the SV rights owner.
+      controller currentRightsOwnerParty
+      do
+        requireOnLedgerSvRightsOwners this
+        requireSvRightsOwnerExists this name
+        (svRightsOwnerCid, currentSvRightsOwner) <- fetchByKey @SvRightsOwner (SvRightsOwnerKey with dso; name)
+        -- Fetched via `fetchByKey` above
+        potentiallyUnsafeArchive svRightsOwnerCid
+        require "The party is rotated by the SV rights owner itself" $
+          currentSvRightsOwner.info.rightsOwnerParty == currentRightsOwnerParty
+        let info = currentSvRightsOwner.info with rightsOwnerParty = newRightsOwnerParty
+        requireValidSvRightsOwnerInfo info
+        svRightsOwner <- create currentSvRightsOwner with info
+        return DsoRules_UpdateSvRightsOwnerPartyResult with svRightsOwner
+
+
+getSvOperatorNames : DsoRules -> Set Text
+getSvOperatorNames DsoRules{..} = Set.fromList $ map (.name) $ Map.values svs
+
+getSvRightsOwners : DsoRules -> Set Text
+getSvRightsOwners DsoRules{..} = fromOptional Set.empty svRightsOwners
+
+onLedgerSvRightsOwners : DsoRules -> Bool
+onLedgerSvRightsOwners = isSome . (.svRightsOwners)
+
+requireOnLedgerSvRightsOwners : DsoRules -> Update ()
+requireOnLedgerSvRightsOwners this =
+  require "svRightsOwners are tracked on-ledger" (onLedgerSvRightsOwners this)
+
+requireNoOnLedgerSvRightsOwners : DsoRules -> Update ()
+requireNoOnLedgerSvRightsOwners this =
+  require "svRightsOwners are not tracked on-ledger" (not $ onLedgerSvRightsOwners this)
+
+requireSvRightsOwnerExists : DsoRules -> Text -> Update ()
+requireSvRightsOwnerExists this name =
+  require ("SV rights owner " <> show name <> " exists") $
+    name `Set.member` getSvRightsOwners this
+
+requireSvRightsOwnerDoesNotExist : DsoRules -> Text -> Update ()
+requireSvRightsOwnerDoesNotExist this name =
+  require ("SV rights owner " <> show name <> " does not exist") $
+    name `Set.notMember` getSvRightsOwners this
+
+-- | Check that the SV rights owner with the given name can be removed, i.e., it exists and
+-- it is not the last remaining SV rights owner.
+requireRemovableSvRightsOwner : DsoRules -> Text -> Update ()
+requireRemovableSvRightsOwner this name = do
+  requireSvRightsOwnerExists this name
+  require "There is more than one SV rights owner" $
+    Set.size (getSvRightsOwners this) > 1
+
+requireSameBeneficiaries : SvRightsOwnerInfo -> SvRightsOwnerInfo -> Update ()
+requireSameBeneficiaries reference info =
+  require "Beneficiaries cannot be changed through DsoRules_UpdateSvRightsOwnerInfo" $
+    all sameBeneficiaries (TextMap.toList info.svNodeAssignments)
+  where
+    sameBeneficiaries (svNodeAssignmentId, assignment) = case TextMap.lookup svNodeAssignmentId reference.svNodeAssignments of
+      None -> True
+      Some referenceAssignment ->
+        (referenceAssignment.beneficiaries, referenceAssignment.defaultBeneficiary) == (assignment.beneficiaries, assignment.defaultBeneficiary)
+
+requireRewardNodeOperatorExists : DsoRules -> SvRightsOwnerInfo -> Update ()
+requireRewardNodeOperatorExists this info =
+  require "SV rights owner's node operator must exist" $
+    all (\assignment -> isSome $ lookupSvInfoByName assignment.svNodeName this) info.svNodeAssignments
+
+requireMigratableToOnLedgerSvRightsOwners : DsoRules -> TextMap SvRightsOwnerInfo -> Update ()
+requireMigratableToOnLedgerSvRightsOwners this svRightsOwners = do
+  requireNoOnLedgerSvRightsOwners this
+  require "There is at least one SV rights owner" (not $ TextMap.null svRightsOwners)
+  forA_ svRightsOwners requireValidSvRightsOwnerInfo
+  let assignments = concatMap (TSU.textMapValues . (.svNodeAssignments)) (TSU.textMapValues svRightsOwners)
+  require "The total SV reward weight is preserved" $
+    sum (fmap (.svRewardWeight) this.svs) == sum (map (.rewardWeight) assignments)
+  forA_ svRightsOwners $ requireRewardNodeOperatorExists this
+  forA_ this.svs $ \svInfo ->
+    require ("The SV reward weight of SV node " <> show svInfo.name <> " is preserved") $
+      svInfo.svRewardWeight == sum [assignment.rewardWeight | assignment <- assignments, assignment.svNodeName == svInfo.name]
 
 pruneAtLeastOne : Ord t => t -> Schedule t a -> Optional (Schedule t a)
 pruneAtLeastOne now schedule =
@@ -2187,6 +2654,10 @@ executeActionRequiringConfirmation dso dsoRulesCid amuletRulesCid act = case act
       SRARC_UpdateSynchronizerRegistration choiceArg -> void $ exercise dsoRulesCid choiceArg
       SRARC_ArchiveSynchronizerRegistration choiceArg -> void $ exercise dsoRulesCid choiceArg
       SRARC_CreateUnclaimedRewardsBurnInstruction choiceArg -> void $ exercise dsoRulesCid choiceArg
+      SRARC_MigrateToOnLedgerSvRightsOwners choiceArg -> void $ exercise dsoRulesCid choiceArg
+      SRARC_AddSvRightsOwner choiceArg -> void $ exercise dsoRulesCid choiceArg
+      SRARC_RemoveSvRightsOwner choiceArg -> void $ exercise dsoRulesCid choiceArg
+      SRARC_UpdateSvRightsOwnerInfo choiceArg -> void $ exercise dsoRulesCid choiceArg
   ARC_AnsEntryContext with .. -> do
     void $ fetchChecked (ForDso with dso) ansEntryContextCid
     case ansEntryContextAction of
@@ -2245,9 +2716,28 @@ requireWellformedAction config act = case act of
     SRARC_RegisterSynchronizer _ -> pure ()
     SRARC_UpdateSynchronizerRegistration _ -> pure ()
     SRARC_ArchiveSynchronizerRegistration _ -> pure ()
+    SRARC_MigrateToOnLedgerSvRightsOwners arg ->
+      forA_ (TextMap.toList arg.svRightsOwners) $ \(name, info) -> do
+        TextLimits.requireMaxLength "name" TextLimits.maxIdentifierLength name
+        requireWellformedSvRightsOwnerInfo info
+    SRARC_AddSvRightsOwner arg -> do
+      TextLimits.requireMaxLength "name" TextLimits.maxIdentifierLength arg.name
+      requireWellformedSvRightsOwnerInfo arg.info
+    SRARC_RemoveSvRightsOwner arg ->
+      TextLimits.requireMaxLength "name" TextLimits.maxIdentifierLength arg.name
+    SRARC_UpdateSvRightsOwnerInfo arg -> do
+      TextLimits.requireMaxLength "name" TextLimits.maxIdentifierLength arg.name
+      requireWellformedSvRightsOwnerInfo arg.baseInfo
+      requireWellformedSvRightsOwnerInfo arg.newInfo
   ARC_AmuletRules _ -> pure ()
   ARC_AnsEntryContext _ _ -> pure ()
   ExtActionRequiringConformation _ -> pure ()
+
+requireWellformedSvRightsOwnerInfo : SvRightsOwnerInfo -> Update ()
+requireWellformedSvRightsOwnerInfo info =
+  forA_ (TextMap.toList info.svNodeAssignments) $ \(svNodeAssignmentId, assignment) -> do
+    TextLimits.requireMaxLength "svNodeAssignmentId" TextLimits.maxIdentifierLength svNodeAssignmentId
+    TextLimits.requireMaxLength "svNodeName" TextLimits.maxIdentifierLength assignment.svNodeName
 
 requireWellformedVote : DsoRulesConfig -> Vote -> Update ()
 requireWellformedVote config vote = do
@@ -2305,7 +2795,7 @@ ensureNeverOperatedNode newSvParty this = do
 
 -- factored out from the choice to avoid mistakes from having the fields of DsoRules{..} in scope
 dsoRules_addSv : DsoRules -> DsoRules_AddSv -> Update (ContractId DsoRules)
-dsoRules_addSv this0 arg@DsoRules_AddSv{..} = do
+dsoRules_addSv this0 DsoRules_AddSv{..} = do
   ensureNeverOperatedNode newSvParty this0
   -- in DevNet we allow changing the operator of an existing sv, which we implement as a removal and re-addition
   this@DsoRules{..} <-
@@ -2325,9 +2815,14 @@ dsoRules_addSv this0 arg@DsoRules_AddSv{..} = do
         require "SV is not currently onboarded" (isNone $ lookupSvInfoByName newSvName this0)
         pure this0
 
-  -- create per-sv contracts if they have never been onboarded
-  unless (svHasBeenOnboardedBefore newSvName this) $
-    createPerSvContracts this arg
+  if onLedgerSvRightsOwners this
+  then
+    require "SV reward weight is zero when SV rights owners are on-ledger" $
+      newSvRewardWeight == 0
+  else -- create per-sv contracts if they have never been onboarded
+    unless (svHasBeenOnboardedBefore newSvName this) $
+      void $ createSvRewardState dso newSvName joinedAsOfRound
+
   -- create per SV party contracts
   let initialAmuletPriceVote = None
   createPerSvPartyContracts dso newSvParty newSvName noSynchronizerNodes initialAmuletPriceVote (getVoteCooldownTime config)
@@ -2340,16 +2835,37 @@ dsoRules_addSv this0 arg@DsoRules_AddSv{..} = do
   create this with
     svs = Map.insert newSvParty svInfo svs
 
-createPerSvContracts : DsoRules -> DsoRules_AddSv -> Update ()
-createPerSvContracts DsoRules{..} DsoRules_AddSv{..} = do
-  void $ create SvRewardState with
+createSvRewardState : Party -> Text -> Round -> Update (ContractId SvRewardState)
+createSvRewardState dso svName joinedAsOfRound =
+  create SvRewardState with
     dso
-    svName = newSvName
+    svName
     state = RewardState with
       lastRoundCollected = Round (joinedAsOfRound.number - 1)
       numRoundsMissed = 0
       numRoundsCollected = 0
       numCouponsIssued = 0
+
+createSvRightsOwnerRewardStates : Party -> Text -> [Text] -> Round -> Update (TextMap (ContractId SvRightsOwnerRewardState))
+createSvRightsOwnerRewardStates dso svRightsOwnerName svNodeAssignmentIds joinedAsOfRound =
+  fmap TextMap.fromList $ forA svNodeAssignmentIds $ \svNodeAssignmentId -> do
+    svRewardState <- create SvRightsOwnerRewardState with
+      dso
+      svRightsOwnerName
+      svNodeAssignmentId
+      state = RewardState with
+        lastRoundCollected = Round (joinedAsOfRound.number - 1)
+        numRoundsMissed = 0
+        numRoundsCollected = 0
+        numCouponsIssued = 0
+    pure (svNodeAssignmentId, svRewardState)
+
+archiveSvRightsOwnerRewardStates : Party -> Text -> [Text] -> Update ()
+archiveSvRightsOwnerRewardStates dso svRightsOwnerName svNodeAssignmentIds =
+  forA_ svNodeAssignmentIds $ \svNodeAssignmentId -> do
+    (svRewardStateCid, _) <- fetchByKey @SvRightsOwnerRewardState (SvRightsOwnerRewardStateKey with dso; svRightsOwnerName; svNodeAssignmentId)
+    -- Fetched via `fetchByKey` above
+    potentiallyUnsafeArchive svRewardStateCid
 
 createPerSvPartyContracts : Party -> Party -> Text -> SynchronizerNodeConfigMap -> Optional Decimal -> RelTime -> Update ()
 createPerSvPartyContracts dso newSvParty newSvName synchronizerNodes amuletPrice voteCooldownTime = do

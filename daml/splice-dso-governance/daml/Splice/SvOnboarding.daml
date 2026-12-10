@@ -43,6 +43,7 @@ template SvOnboardingConfirmed with
     svParty : Party
     svName : Text
     svRewardWeight : Int
+      -- ^ Legacy SV operator reward weight. Must be zero after SV rights owners migration.
     svParticipantId: Text
     reason : Text
     dso : Party

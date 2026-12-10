@@ -1,0 +1,231 @@
+-- Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+module Splice.Scripts.SvRightsOwners.AddingChangingAndRemoving.TestUpdatingAnOwner where
+
+import DA.List (last, sort)
+import qualified DA.TextMap as TextMap
+import DA.Time (addRelTime)
+
+import Daml.Script
+
+import Splice.DSO.SvState (SvRightsOwnerRewardState(..))
+import Splice.DSO.Instruction (UpdateSvRightsOwnerInfoInstruction(..))
+
+import Splice.Scripts.SvRightsOwners.Util.Fixture
+import Splice.Scripts.SvRightsOwners.Util.Governance
+import Splice.Scripts.SvRightsOwners.Util.Rewards (couponsMintedFor, mintThrough, mintWith)
+import Splice.Scripts.Util (getOpenRoundsSorted, runNextIssuance)
+
+test_shouldUpdateTheSvRightsOwnerWeightAndKeepItsRewardState = withTwoSvRightsOwners $ \net newcomer -> do
+  firstBeneficiary <- allocateParty "first-beneficiary"
+  secondBeneficiary <- allocateParty "second-beneficiary"
+  let base = svRightsOwnerInfo newcomer
+      raised = newcomer with rewardWeight = tier1RewardWeight
+  updateAs net net.app.dso "no-such-owner" base base >>= shouldBeRejected "SV rights owner \"no-such-owner\" exists"
+  updateAs net net.app.dso newcomer.name base (svRightsOwnerInfo (newcomer with hostedBy = (newcomer.hostedBy with name = "no-such-operator"))) >>= shouldBeRejected "SV rights owner's node operator must exist"
+  updateAs net net.app.dso newcomer.name base (svRightsOwnerInfo (newcomer with beneficiaries = sharingWith [(firstBeneficiary, 0.6), (secondBeneficiary, 0.5)]))
+    >>= shouldBeRejected "Beneficiaries cannot be changed through DsoRules_UpdateSvRightsOwnerInfo"
+  updateAs net net.app.dso newcomer.name base (svRightsOwnerInfo (newcomer with defaultBeneficiary = firstBeneficiary))
+    >>= shouldBeRejected "Beneficiaries cannot be changed through DsoRules_UpdateSvRightsOwnerInfo"
+  votedAt <- getTime
+  (_, rules) <- currentDsoRules net
+
+  instruction <- voteToUpdate net newcomer.name base (svRightsOwnerInfo raised)
+
+  contractPayload net instruction `shouldReturn` UpdateSvRightsOwnerInfoInstruction with
+    dso = net.app.dso; name = newcomer.name; baseInfo = base; newInfo = svRightsOwnerInfo raised; expiresAt = addRelTime votedAt rules.config.actionConfirmationTimeout
+  svRightsOwners net `shouldReturn` [newcomer, net.genesisOwner]
+
+  newcomerState <- svRewardStateCidFor net newcomer.name
+  stateBefore <- rewardStateOf net newcomer
+  rulesBefore <- dsoRules net
+  stranger <- allocateParty "stranger"
+  executeUpdate net stranger instruction >>= shouldBeRejected "SV party is an actual SV"
+  expireUpdate net net.sv1.party instruction >>= shouldBeRejected "Ledger time is strictly before deadline 'updateSvRightsOwnerInfoInstruction.expiresAt'"
+  executeUpdate net net.sv3.party instruction >>= shouldSucceed
+
+  svRightsOwners net `shouldReturn` [raised, net.genesisOwner]
+  expectActive net newcomerState
+  rewardStateOf net raised `shouldReturn` stateBefore
+  dsoRules net `shouldReturn` rulesBefore
+
+test_shouldMergeTheVotedFieldsWithTheSvRightsOwnersConcurrentChanges = withTwoSvRightsOwners $ \net newcomer -> do
+  votedOn <- allocateParty "voted-on-beneficiary"
+  addedLater <- allocateParty "added-later-beneficiary"
+  setBeneficiaries net newcomer (sharingWith [(votedOn, 0.2)])
+  let base = svRightsOwnerInfo (newcomer with beneficiaries = sharingWith [(votedOn, 0.2)])
+  raise <- voteToUpdate net newcomer.name base (withRewardWeight tier1RewardWeight base)
+
+  setBeneficiaries net newcomer (sharingWith [(votedOn, 0.2), (addedLater, 0.3)])
+
+  executeUpdate net net.sv1.party raise >>= shouldSucceed
+
+  svRightsOwners net `shouldReturn`
+    [(newcomer with rewardWeight = tier1RewardWeight; beneficiaries = sharingWith [(votedOn, 0.2), (addedLater, 0.3)]), net.genesisOwner]
+  setBeneficiariesWith net newcomer.party newcomer.name base (svRightsOwnerInfo (newcomer with beneficiaries = sharingWith [(addedLater, 0.3)])) >>= shouldSucceed
+  svRightsOwners net `shouldReturn` [(newcomer with rewardWeight = tier1RewardWeight; beneficiaries = sharingWith [(addedLater, 0.3)]), net.genesisOwner]
+
+  -- A second vote adding the same SV node assignment is refused once the owner changed its beneficiaries since.
+  let atSv3 = base with svNodeAssignments = TextMap.insert "assignment-2" ((onlySvNodeAssignment base) with svNodeName = net.sv3.name) base.svNodeAssignments
+  firstAddition <- voteToUpdate net newcomer.name base atSv3
+  secondAddition <- voteToUpdate net newcomer.name base atSv3
+  executeUpdate net net.sv1.party firstAddition >>= shouldSucceed
+  setBeneficiaries net newcomer (sharingWith [(addedLater, 0.3)])
+  executeUpdate net net.sv1.party secondAddition >>= shouldBeRejected "Beneficiaries cannot be changed through DsoRules_UpdateSvRightsOwnerInfo"
+
+test_shouldMoveAnOrphanedSvRightsOwnerToAnotherSvNodeOperatorAfterItsHostIsOffboarded = withTwoSvRightsOwners $ \net newcomer -> do
+  latecomer <- newSvRightsOwner "latecomer" net.sv2
+  addition <- voteToAdd net latecomer
+  let base = svRightsOwnerInfo newcomer
+      moved = newcomer with hostedBy = net.sv3
+  raise <- voteToUpdate net newcomer.name base (withRewardWeight tier1RewardWeight base)
+  move <- voteToUpdate net newcomer.name base (svRightsOwnerInfo moved)
+
+  offboardSvNodeOperator net net.sv2
+
+  svNodeOperators net `shouldReturn` [net.sv1, net.sv3, net.sv4]
+  execute net net.sv1.party addition >>= shouldBeRejected "SV rights owner's node operator must exist"
+  executeUpdate net net.sv1.party raise >>= shouldBeRejected "SV rights owner's node operator must exist"
+  mintThrough net net.sv3 newcomer.name >>= shouldBeRejected "SV node assignment \"assignment-1\" of SV rights owner \"newcomer\" mints through SV node \"sv3\""
+
+  executeUpdate net net.sv1.party move >>= shouldSucceed
+  runNextIssuance net.app
+  mintThrough net net.sv3 newcomer.name >>= shouldSucceed
+  svRightsOwners net `shouldReturn` [moved, net.genesisOwner]
+
+test_shouldLetAVoteRotateTheSvRightsOwnerPartyAndKeepItsRewardState = withTwoSvRightsOwners $ \net newcomer -> do
+  successor <- allocateParty "successor"
+  let rotated = newcomer with party = successor
+  stateBefore <- rewardStateOf net newcomer
+  instruction <- voteToUpdate net newcomer.name (svRightsOwnerInfo newcomer) (svRightsOwnerInfo rotated)
+
+  executeUpdate net net.sv1.party instruction >>= shouldSucceed
+
+  svRightsOwners net `shouldReturn` [rotated, net.genesisOwner]
+  rewardStateOf net rotated `shouldReturn` stateBefore
+
+test_shouldLetTheSvRightsOwnerRotateItsPartyAndThenOnlyTheNewPartyActForIt = withTwoSvRightsOwners $ \net newcomer -> do
+  beneficiary <- allocateParty "beneficiary"
+  successor <- allocateParty "successor"
+  stranger <- allocateParty "stranger"
+  cotenant <- newSvRightsOwner "cotenant" net.sv2
+  addSvRightsOwner net cotenant
+  setBeneficiaries net newcomer (sharingWith [(beneficiary, 0.2)])
+  runNextIssuance net.app
+  mintThrough net net.sv2 newcomer.name >>= shouldSucceed
+  -- Rotating the party leaves the default beneficiary with the old party.
+  let rotated = newcomer with party = successor; beneficiaries = sharingWith [(beneficiary, 0.2)]; defaultBeneficiary = newcomer.party
+      split = sharingWith [(beneficiary, 0.5)]
+      notOwner = "The party is rotated by the SV rights owner itself"
+  newcomerState <- svRewardStateCidFor net newcomer.name
+  stateBefore <- rewardStateOf net newcomer
+
+  servedByScan net newcomer.name >>= \disclosures -> rotatePartyAs net newcomer.party newcomer successor >>= shouldSucceedDisclosing disclosures
+
+  svRightsOwners net `shouldReturn` [cotenant, rotated, net.genesisOwner]
+  expectActive net newcomerState
+  rewardStateOf net rotated `shouldReturn` stateBefore
+
+  rotatePartyAs net newcomer.party rotated newcomer.party >>= shouldBeRejected notOwner
+  rotatePartyAs net net.sv2.party rotated stranger >>= shouldBeRejected notOwner
+  rotatePartyAs net net.app.dso rotated stranger >>= shouldBeRejected notOwner
+  rotatePartyAs net cotenant.party rotated stranger >>= shouldBeRejected notOwner
+  rotatePartyAs net stranger rotated stranger >>= shouldBeRejected notOwner
+  setBeneficiariesAs net newcomer.party rotated split >>= shouldBeRejected "Beneficiaries are set by the SV rights owner itself"
+  setBeneficiariesAs net successor rotated split >>= shouldSucceed
+
+  svRightsOwners net `shouldReturn` [cotenant, (rotated with beneficiaries = split), net.genesisOwner]
+
+test_shouldLetAnUpdateThatCanNoLongerSucceedOnlyExpireFromTheDeadline = withTwoSvRightsOwners $ \net newcomer -> do
+  let genesisBase = svRightsOwnerInfo net.genesisOwner
+  raise <- voteToUpdate net newcomer.name (svRightsOwnerInfo newcomer) (svRightsOwnerInfo (newcomer with rewardWeight = tier1RewardWeight))
+  genesisUpdate <- voteToUpdate net net.genesisOwner.name genesisBase (withRewardWeight tier2RewardWeight genesisBase)
+  stranger <- allocateParty "stranger"
+
+  voteToRemove net newcomer.name
+  executeUpdate net net.sv1.party raise >>= shouldBeRejected "SV rights owner \"newcomer\" exists"
+  expireUpdate net stranger raise >>= shouldBeRejected "SV party is an actual SV"
+  expireUpdate net net.sv1.party raise >>= shouldBeRejected "Ledger time is strictly before deadline 'updateSvRightsOwnerInfoInstruction.expiresAt'"
+  instructionExpiresAt net genesisUpdate >>= setTime
+  executeUpdate net net.sv1.party genesisUpdate >>= shouldBeRejected "Ledger time is at or past deadline 'updateSvRightsOwnerInfoInstruction.expiresAt'"
+  expireUpdate net net.sv1.party raise >>= shouldSucceed
+  expireUpdate net net.sv1.party genesisUpdate >>= shouldSucceed
+
+  expectArchived net raise
+  expectArchived net genesisUpdate
+  svRightsOwners net `shouldReturn` [net.genesisOwner]
+
+test_shouldApplyEveryPassedUpdateAndGovernCoHostedSvRightsOwnersIndependently = withTwoSvRightsOwners $ \net newcomer -> do
+  cotenant <- newSvRightsOwner "cotenant" net.sv2
+  addSvRightsOwner net cotenant
+  successor <- allocateParty "successor"
+  let base = svRightsOwnerInfo newcomer
+      raised = newcomer with rewardWeight = tier1RewardWeight
+      moved = raised with hostedBy = net.sv3
+      rotated = cotenant with party = successor
+  raise <- voteToUpdate net newcomer.name base (svRightsOwnerInfo raised)
+  move <- voteToUpdate net newcomer.name base (svRightsOwnerInfo (newcomer with hostedBy = net.sv3))
+  rotation <- voteToUpdate net cotenant.name (svRightsOwnerInfo cotenant) (svRightsOwnerInfo rotated)
+
+  removal <- openVote net $ removeAction cotenant.name
+
+  executeUpdate net net.sv3.party raise >>= shouldSucceed
+  executeUpdate net net.sv4.party rotation >>= shouldSucceed
+  executeUpdate net net.sv1.party move >>= shouldSucceed
+
+  svRightsOwners net `shouldReturn` [rotated, moved, net.genesisOwner]
+  newcomerCid <- svRightsOwnerCidFor net newcomer.name
+  newcomerState <- svRewardStateCidFor net newcomer.name
+  stateBefore <- rewardStateOf net moved
+  closeVoteAs net net.sv1.party removal >>= shouldSucceed
+
+  expectActive net newcomerCid
+  expectActive net newcomerState
+  rewardStateOf net moved `shouldReturn` stateBefore
+  svRightsOwners net `shouldReturn` [moved, net.genesisOwner]
+  svRewardStateNames net `shouldReturn` [newcomer.name, net.genesisOwner.name]
+
+test_shouldKeepOneRewardStatePerSvNodeAssignmentWhenSplittingAndRetiringSvNodes = withTwoSvRightsOwners $ \net newcomer -> do
+  let base = svRightsOwnerInfo newcomer
+      first = onlySvNodeAssignment base
+      firstId = onlySvNodeAssignmentId
+      secondId = "assignment-2"
+      second = first with svNodeName = net.sv3.name; rewardWeight = 1000
+      -- The owner's weight at sv2 is split across sv2 and sv3; later its sv2 assignment is retired into sv3.
+      split = base with svNodeAssignments = TextMap.fromList [(firstId, first with rewardWeight = first.rewardWeight - 1000), (secondId, second)]
+      retired = base with svNodeAssignments = TextMap.fromList [(secondId, second with rewardWeight = first.rewardWeight)]
+      rewardStates = do
+        states <- queryFilter @SvRightsOwnerRewardState net.app.dso (\state -> state.svRightsOwnerName == newcomer.name)
+        pure $ sort [(state.svNodeAssignmentId, state.state.lastRoundCollected) | (_, state) <- states]
+  firstStateCid <- svRewardStateCidFor net newcomer.name
+  firstState <- rewardStateOf net newcomer
+  [_, (_, latestUsableRound)] <- getOpenRoundsSorted net.app
+
+  updateAs net net.app.dso newcomer.name base (base with svNodeAssignments = TextMap.fromList [(firstId, first), (secondId, first)]) >>= shouldBeRejected "SV rights owner has at most one SV node assignment per SV node"
+  voteToUpdate net newcomer.name base split >>= executeUpdate net net.sv1.party >>= shouldSucceed
+
+  expectActive net firstStateCid
+  rewardStates `shouldReturn` [(firstId, firstState.lastRoundCollected), (secondId, latestUsableRound.round)]
+  runNextIssuance net.app
+  (openRoundCid, openRound) <- last <$> getOpenRoundsSorted net.app
+  ownerCid <- svRightsOwnerCidFor net newcomer.name
+  [(secondStateCid, _)] <- queryFilter @SvRightsOwnerRewardState net.app.dso (\state -> state.svRightsOwnerName == newcomer.name && state.svNodeAssignmentId == secondId)
+  let mintFor svOperator stateCid = mintWith net svOperator openRoundCid (TextMap.fromList [(newcomer.name, (ownerCid, stateCid))])
+  mintFor net.sv3.party firstStateCid >>= shouldBeRejected "SV node assignment \"assignment-1\" of SV rights owner \"newcomer\" mints through SV node \"sv3\""
+  mintFor newcomer.hostedBy.party firstStateCid >>= shouldSucceed
+  mintFor net.sv3.party secondStateCid >>= shouldSucceed
+  couponsMintedFor net newcomer openRound.round `shouldReturn` [(newcomer.party, 1000), (newcomer.party, first.rewardWeight - 1000)]
+
+  updateAs net net.app.dso newcomer.name split (base with svNodeAssignments = TextMap.empty) >>= shouldBeRejected "SV rights owner has at least one SV node assignment"
+  voteToUpdate net newcomer.name split retired >>= executeUpdate net net.sv1.party >>= shouldSucceed
+
+  rewardStates `shouldReturn` [(secondId, openRound.round)]
+
+test_shouldRefuseUpdatingAnSvRightsOwnerUnderLegacyWeightManagement = withLegacyWeights $ \net -> do
+  let base = svRightsOwnerInfo net.genesisOwner
+
+  updateAs net net.app.dso net.genesisOwner.name base base >>= shouldBeRejected "svRightsOwners are tracked on-ledger"
+
+test_shouldRefuseRotatingTheSvRightsOwnerPartyUnderLegacyWeightManagement = withLegacyWeights $ \net -> do
+  rotatePartyAs net net.genesisOwner.party net.genesisOwner net.genesisOwner.party >>= shouldBeRejected "svRightsOwners are tracked on-ledger"

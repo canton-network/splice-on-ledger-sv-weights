@@ -1,0 +1,42 @@
+-- Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+module Splice.Scripts.SvRightsOwners.ModelInvariants.TestWeightPreservation where
+
+import Daml.Script
+
+import Splice.DsoRules (DsoRules_MigrateToOnLedgerSvRightsOwners(..))
+
+import Splice.Scripts.SvRightsOwners.Util.Fixture
+import Splice.Scripts.SvRightsOwners.Util.Governance
+
+test_shouldRejectMigrationWithAnIncreasedTotalWeight =
+  withLegacyWeights $ \net -> migrationWithChangedTotalWeightIsRefused net 1
+
+test_shouldRejectMigrationWithADecreasedTotalWeight =
+  withLegacyWeights $ \net -> migrationWithChangedTotalWeightIsRefused net (-1)
+
+test_shouldAllowChangingTheTotalSvRightsOwnerWeight = withOnLedgerWeights $ \net -> do
+  owner <- newSvRightsOwner "sv2" net.sv2
+  let initialTotal = net.genesisOwner.rewardWeight
+
+  totalSvRightsOwnerWeight net `shouldReturn` initialTotal
+
+  voteToAdd net owner >>= execute net net.sv1.party >>= shouldSucceed
+  totalSvRightsOwnerWeight net `shouldReturn` initialTotal + owner.rewardWeight
+
+  updateRightsOwnerWeight net owner (2 * owner.rewardWeight)
+  totalSvRightsOwnerWeight net `shouldReturn` initialTotal + 2 * owner.rewardWeight
+
+  updateRightsOwnerWeight net owner (owner.rewardWeight - 1)
+  totalSvRightsOwnerWeight net `shouldReturn` initialTotal + owner.rewardWeight - 1
+
+  voteToRemove net owner.name
+  totalSvRightsOwnerWeight net `shouldReturn` initialTotal
+
+migrationWithChangedTotalWeightIsRefused : Network -> Int -> Script ()
+migrationWithChangedTotalWeightIsRefused net weightDelta = do
+  owners <- svRightsOwnerInfosFromOperators net.app
+  let changedOwners = fmap (\info -> withRewardWeight ((onlySvNodeAssignment info).rewardWeight + weightDelta) info) owners
+  attempt net net.app.dso (\dsoRulesCid -> exerciseCmd dsoRulesCid DsoRules_MigrateToOnLedgerSvRightsOwners with
+    svRightsOwners = changedOwners) >>= shouldBeRejected "The total SV reward weight is preserved"
