@@ -263,6 +263,12 @@ class BftScanConnection(
   ): Future[Option[AnsEntry]] =
     bftCall(_.lookupAnsEntryByParty(id), "lookupAnsEntryByParty")
 
+  def listSvRightsOwnersByParty(party: PartyId)(implicit
+      ec: ExecutionContext,
+      tc: TraceContext,
+  ): Future[Vector[org.lfdecentralizedtrust.splice.http.v0.definitions.ContractWithState]] =
+    bftCall(_.listSvRightsOwnersByParty(party), "listSvRightsOwnersByParty")
+
   def lookupAnsEntryByName(name: String)(implicit
       tc: TraceContext
   ): Future[Option[AnsEntry]] =

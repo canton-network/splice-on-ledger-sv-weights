@@ -194,6 +194,21 @@ class HttpScanProxyHandler(
     }
   }
 
+  override def listSvRightsOwnersByParty(
+      respond: v0.ScanproxyResource.ListSvRightsOwnersByPartyResponse.type
+  )(party: String)(tUser: AuthenticatedRequest): Future[
+    v0.ScanproxyResource.ListSvRightsOwnersByPartyResponse
+  ] = {
+    implicit val AuthenticatedRequest(_, traceContext) = tUser
+    withSpan(s"$workflowId.listSvRightsOwnersByParty") { implicit traceContext => _ =>
+      scanConnection.listSvRightsOwnersByParty(PartyId.tryFromProtoPrimitive(party)).map {
+        case owners if owners.isEmpty =>
+          respond.NotFound(definitions.ErrorResponse(s"No SvRightsOwner found for party: $party"))
+        case owners => respond.OK(definitions.ListSvRightsOwnersByPartyResponse(owners))
+      }
+    }
+  }
+
   override def lookupAnsEntryByName(
       respond: v0.ScanproxyResource.LookupAnsEntryByNameResponse.type
   )(
