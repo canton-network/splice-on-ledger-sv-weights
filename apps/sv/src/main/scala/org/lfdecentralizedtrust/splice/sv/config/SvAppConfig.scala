@@ -140,6 +140,9 @@ object SvOnboardingConfig {
       ),
       initialProtocolVersion: ProtocolVersion = ProtocolVersion.v37,
       initialGovernanceLockConfig: Option[InitialGovernanceLockConfig] = None,
+      // If set, the network starts with on-ledger SV rights owners: sv1's reward weight
+      // is held by an SvRightsOwner contract with this name instead of its SvInfo.
+      firstSvRightsOwnerName: Option[String] = None,
   ) extends SvOnboardingConfig
 
   case class JoinWithKey(

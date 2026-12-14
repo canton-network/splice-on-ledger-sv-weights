@@ -92,6 +92,7 @@ import org.lfdecentralizedtrust.splice.util.SpliceUtil.{defaultAmuletConfig, def
 import java.util.concurrent.TimeUnit
 import scala.concurrent.{ExecutionContextExecutor, Future}
 import scala.jdk.CollectionConverters.*
+import scala.jdk.OptionConverters.*
 
 /** Container for the methods required by the SvApp to initialize sv1. */
 class SV1Initializer(
@@ -751,8 +752,7 @@ class SV1Initializer(
                           .asJava,
                         sv1Config.isDevNet,
                         java.util.Optional.of(initialRound),
-                        // TODO(canton-network/splice#7117): pass sv1's SV rights owner name once new networks bootstrap with on-ledger SV rights owners.
-                        java.util.Optional.empty(),
+                        sv1Config.firstSvRightsOwnerName.toJava,
                       ).createAnd.exerciseDsoBootstrap_Bootstrap,
                     )
                     .withDedup(
