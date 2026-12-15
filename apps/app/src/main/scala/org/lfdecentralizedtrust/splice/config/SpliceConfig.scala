@@ -761,6 +761,12 @@ object SpliceConfig {
           checkFoundDsoConfig((_, foundDsoConf) =>
             validateInitialPackageConfigDependencies(foundDsoConf.initialPackageConfig)
           )
+        val onLedgerSvRightsOwnersSupported =
+          checkFoundDsoConfig((_, foundDsoConf) =>
+            foundDsoConf.firstSvRightsOwnerName.isEmpty || PackageVersion.assertFromString(
+              foundDsoConf.initialPackageConfig.dsoGovernanceVersion
+            ) >= DarResources.dsoGovernance_0_1_33.metadata.version
+          )
         for {
           _ <- Either.cond(
             sv1NodeHasNoSequencerUrl,
@@ -779,6 +785,13 @@ object SpliceConfig {
             (),
             ConfigValidationFailed(
               "initialPackageConfig is not valid due to inconsistent dependencies"
+            ),
+          )
+          _ <- Either.cond(
+            onLedgerSvRightsOwnersSupported,
+            (),
+            ConfigValidationFailed(
+              s"first-sv-rights-owner-name requires initial-package-config with dso-governance >= ${DarResources.dsoGovernance_0_1_33.metadata.version}"
             ),
           )
         } yield conf

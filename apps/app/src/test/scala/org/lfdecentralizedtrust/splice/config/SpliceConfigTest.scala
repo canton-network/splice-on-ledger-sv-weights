@@ -11,6 +11,7 @@ import org.lfdecentralizedtrust.splice.wallet.config.{
 }
 import com.digitalasset.canton.config.NonNegativeFiniteDuration
 import com.digitalasset.canton.topology.PartyId
+import org.lfdecentralizedtrust.splice.sv.config.SvOnboardingConfig
 
 class SpliceConfigTest extends AsyncWordSpec with BaseTest {
   private implicit val elc: com.digitalasset.canton.logging.ErrorLoggingContext = SpliceConfig.elc
@@ -94,6 +95,24 @@ class SpliceConfigTest extends AsyncWordSpec with BaseTest {
       )
       val buggyConfig = CantonConfig.mergeConfigs(config, Seq(overwrite))
       SpliceConfig.loadAndValidate(buggyConfig) shouldBe a[Right[?, ?]]
+    }
+  }
+
+  "first-sv-rights-owner-name" should {
+    "be rejected with packages that predate SvRightsOwner" in {
+      val packages = SvOnboardingConfig.InitialPackageConfig.minimumInitialPackageConfig
+      val overwrite = ConfigFactory.parseMap(
+        java.util.Map.of(
+          "canton.sv-apps.sv1.onboarding.first-sv-rights-owner-name",
+          "sv1",
+          "canton.sv-apps.sv1.onboarding.initial-package-config",
+          s"""{"amuletVersion":"${packages.amuletVersion}","amuletNameServiceVersion":"${packages.amuletNameServiceVersion}","dsoGovernanceVersion":"${packages.dsoGovernanceVersion}","validatorLifecycleVersion":"${packages.validatorLifecycleVersion}","walletVersion":"${packages.walletVersion}","walletPaymentsVersion":"${packages.walletPaymentsVersion}"}""",
+        )
+      )
+      val buggyConfig = CantonConfig.mergeConfigs(config, Seq(overwrite))
+      SpliceConfig.loadAndValidate(buggyConfig).left.value.toString should include(
+        "first-sv-rights-owner-name requires initial-package-config with dso-governance >= 0.1.33"
+      )
     }
   }
 
