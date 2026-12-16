@@ -326,6 +326,11 @@ class SingleScanConnection private[client] (
     )
   }
 
+  def listSvRightsOwnersByParty(party: PartyId)(implicit
+      tc: TraceContext
+  ): Future[Vector[org.lfdecentralizedtrust.splice.http.v0.definitions.ContractWithState]] =
+    runHttpCmd(config.adminApi.url, HttpScanAppClient.ListSvRightsOwnersByParty(party))
+
   def lookupAnsEntryByName(
       name: String
   )(implicit

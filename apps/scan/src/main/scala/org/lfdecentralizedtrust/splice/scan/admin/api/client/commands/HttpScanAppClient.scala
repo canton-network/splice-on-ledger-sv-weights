@@ -624,6 +624,21 @@ object HttpScanAppClient {
     }
   }
 
+  case class ListSvRightsOwnersByParty(party: PartyId)
+      extends InternalBaseCommand[
+        http.ListSvRightsOwnersByPartyResponse,
+        Vector[definitions.ContractWithState],
+      ] {
+    override def submitRequest(client: ScanClient, headers: List[HttpHeader]) =
+      client.listSvRightsOwnersByParty(party.toProtoPrimitive, headers)
+
+    override def handleOk()(implicit decoder: TemplateJsonDecoder) = {
+      case http.ListSvRightsOwnersByPartyResponse.OK(response) =>
+        Right(response.rightsOwners.sortBy(_.contract.contractId))
+      case http.ListSvRightsOwnersByPartyResponse.NotFound(_) => Right(Vector.empty)
+    }
+  }
+
   case class LookupAnsEntryByName(
       name: String
   ) extends InternalBaseCommand[http.LookupAnsEntryByNameResponse, Option[definitions.AnsEntry]] {
