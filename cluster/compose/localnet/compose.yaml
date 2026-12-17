@@ -21,6 +21,10 @@ x-vars:
     path: ${ALPHA_PROTOCOL_VERSION_ENV}
     required: false
 
+  on-ledger-sv-rights-owners-env: &on-ledger-sv-rights-owners-env
+    path: ${ON_LEDGER_SV_RIGHTS_OWNERS_ENV}
+    required: false
+
 volumes:
   postgres:
   domain-upgrade-dump:
@@ -150,6 +154,7 @@ services:
       - *app-provider-auth-env
       - *app-user-auth-env
       - *sv-auth-env
+      - *on-ledger-sv-rights-owners-env
     environment:
       - CANTON_PROTOCOL_VERSION
     volumes:

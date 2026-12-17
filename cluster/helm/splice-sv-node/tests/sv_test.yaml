@@ -350,6 +350,26 @@ tests:
               }
             }
 
+  - it: "sets the first SV rights owner name"
+    set:
+      firstSvRightsOwnerName: "some-owner"
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name=='sv-app')].env[?(@.name=='ADDITIONAL_CONFIG_FIRST_SV_RIGHTS_OWNER_NAME')].value
+          value: |
+            canton.sv-apps.sv.onboarding.first-sv-rights-owner-name = "some-owner"
+
+  - it: "does not set the first SV rights owner name by default"
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[?(@.name=='sv-app')].env[?(@.name=='ADDITIONAL_CONFIG_FIRST_SV_RIGHTS_OWNER_NAME')]
+
   - it: "allows overriding sv-app image and initImage"
     set:
       imageRepo: "secure-registry.example.com"

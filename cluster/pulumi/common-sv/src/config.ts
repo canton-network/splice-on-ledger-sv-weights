@@ -27,6 +27,7 @@ export type SvOnboarding =
       sv1SvRewardWeightBps: number;
       roundZeroDuration?: string;
       initialRound?: string;
+      firstSvRightsOwnerName?: string;
     }
   | {
       type: 'join-with-key';
@@ -110,6 +111,7 @@ export const SvConfigSchema = z.object({
     })
     .optional(),
   initialRound: z.number().optional(),
+  firstSvRightsOwnerName: z.string().optional(),
 });
 
 export type Config = z.infer<typeof SvConfigSchema>;
@@ -121,3 +123,8 @@ export const svsConfig = SvConfigSchema.parse(clusterYamlConfig).sv;
 // eslint-disable-next-line
 // @ts-ignore
 export const initialRound = SvConfigSchema.parse(clusterYamlConfig).initialRound;
+
+// eslint-disable-next-line
+// @ts-ignore
+export const firstSvRightsOwnerName =
+  SvConfigSchema.parse(clusterYamlConfig).firstSvRightsOwnerName;

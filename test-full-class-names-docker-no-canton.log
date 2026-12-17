@@ -1,4 +1,5 @@
 org.lfdecentralizedtrust.splice.integration.tests.LocalNetFrontendIntegrationTest
+org.lfdecentralizedtrust.splice.integration.tests.LocalNetOnLedgerSvRightsOwnersIntegrationTest
 org.lfdecentralizedtrust.splice.integration.tests.LocalNetReassignIntegrationTest
 org.lfdecentralizedtrust.splice.scan.admin.api.client.BulkStorageObjectsTest
 org.lfdecentralizedtrust.splice.scan.admin.http.HttpScanHandlerBulkStorageTest
