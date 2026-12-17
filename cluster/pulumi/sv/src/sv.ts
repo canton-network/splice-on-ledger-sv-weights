@@ -29,6 +29,7 @@ import {
 import {
   approvedSvIdentities,
   coreSvsToDeploy,
+  firstSvRightsOwnerName,
   initialRound,
   installScanBulkStorage,
   scanBulkStorageDependencies,
@@ -93,6 +94,7 @@ export async function installSvApps(
               ?.rewardWeightBps ?? 10_000,
           roundZeroDuration: envConfig.optionalEnv('ROUND_ZERO_DURATION'),
           initialRound: initialRound?.toString(),
+          firstSvRightsOwnerName,
         }
       : {
           type: 'join-with-key',

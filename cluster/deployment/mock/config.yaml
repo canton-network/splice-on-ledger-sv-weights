@@ -219,6 +219,7 @@ loadTester:
     windowDurationMinutes: 150
 chaosMesh:
   podKillSchedule: '@every 120m'
+firstSvRightsOwnerName: Digital-Asset
 svs:
   sv: !include(sv.yaml)
     participant:

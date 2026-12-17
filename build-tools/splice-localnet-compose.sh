@@ -29,14 +29,16 @@ ACTION=""
 MULTI_SYNC_PROFILE=()
 DOWN_COMMAND=( stop )
 ALPHA_PROTOCOL_VERSION_ENV=""
+ON_LEDGER_SV_RIGHTS_OWNERS_ENV=""
 
 function usage() {
-    echo "Usage: $SCRIPTNAME <start|stop> [-D] [-M] [-u] [-p <protocol_version>]"
+    echo "Usage: $SCRIPTNAME <start|stop> [-D] [-M] [-u] [-o] [-p <protocol_version>]"
     echo ""
     echo "Options:"
     echo "  -D                        Completely tear down the localnet (using 'docker compose down') instead of just stopping the containers (using 'docker compose stop')"
     echo "  -M                        Start the localnet with the 'multi-sync' profile enabled"
     echo "  -u                        Enable unstable Canton protocol versions. WARNING: This should be used only for temporary test environments that be be reset often."
+    echo "  -o                        Start the localnet with on-ledger SV rights owners"
     echo "  -p <protocol_version>     Set the PROTOCOL_VERSION environment variable to the specified value (e.g. 35)"
     echo ""
     echo "Environment:"
@@ -81,6 +83,9 @@ while [[ $# -gt 0 ]]; do
         -u)
             ALPHA_PROTOCOL_VERSION_ENV=$LOCALNET_DIR/env/alpha-protocol-version.env
             ;;
+        -o)
+            ON_LEDGER_SV_RIGHTS_OWNERS_ENV=$LOCALNET_DIR/env/on-ledger-sv-rights-owners.env
+            ;;
         *)
             echo "Unknown option: $1"
             usage
@@ -91,6 +96,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 export ALPHA_PROTOCOL_VERSION_ENV
+export ON_LEDGER_SV_RIGHTS_OWNERS_ENV
 
 DOCKER_COMPOSE_CMD=( docker compose
     --env-file "$LOCALNET_DIR/compose.env"

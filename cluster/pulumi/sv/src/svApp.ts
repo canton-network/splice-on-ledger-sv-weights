@@ -81,6 +81,8 @@ export function installSvApp(
       config.onboarding.type == 'found-dso' ? initialPackageConfigJson : undefined,
     initialRound:
       config.onboarding.type == 'found-dso' ? config.onboarding.initialRound : undefined,
+    firstSvRightsOwnerName:
+      config.onboarding.type == 'found-dso' ? config.onboarding.firstSvRightsOwnerName : undefined,
     initialAmuletPrice: initialAmuletPrice,
     disableOnboardingParticipantPromotionDelay: config.disableOnboardingParticipantPromotionDelay,
     decentralizedSynchronizerUrl:

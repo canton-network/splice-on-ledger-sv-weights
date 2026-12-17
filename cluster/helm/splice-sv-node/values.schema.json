@@ -163,6 +163,9 @@
           "type": "integer",
           "minimum": 0
         },
+        "firstSvRightsOwnerName": {
+          "type": "string"
+        },
         "onboardingRoundZeroDuration": {
           "type": "string"
         },

@@ -124,6 +124,7 @@
           }
         ],
         "failOnAppVersionMismatch": true,
+        "firstSvRightsOwnerName": "Digital-Asset",
         "identitiesExport": {
           "bucket": {
             "bucketName": "da-cn-data-dumps",

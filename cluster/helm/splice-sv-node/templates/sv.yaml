@@ -395,6 +395,11 @@ spec:
               value: |
                 canton.sv-apps.sv.onboarding.initial-package-config = {{ .Values.initialPackageConfigJson | quote }}
             {{- end }}
+            {{- with .Values.firstSvRightsOwnerName }}
+            - name: ADDITIONAL_CONFIG_FIRST_SV_RIGHTS_OWNER_NAME
+              value: |
+                canton.sv-apps.sv.onboarding.first-sv-rights-owner-name = {{ . | quote }}
+            {{- end }}
             - name: FAIL_ON_APP_VERSION_MISMATCH
               value: {{ .Values.failOnAppVersionMismatch | quote }}
             {{- if .Values.participantClient.adminApi.disableAuth }}
