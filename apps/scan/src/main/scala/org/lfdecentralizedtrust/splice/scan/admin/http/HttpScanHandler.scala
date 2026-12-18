@@ -1195,6 +1195,22 @@ class HttpScanHandler(
     }
   }
 
+  override def listSvRightsOwnersByParty(
+      respond: ScanResource.ListSvRightsOwnersByPartyResponse.type
+  )(
+      party: String
+  )(extracted: TraceContext): Future[ScanResource.ListSvRightsOwnersByPartyResponse] = {
+    implicit val tc = extracted
+    withSpan(s"$workflowId.listSvRightsOwnersByParty") { _ => _ =>
+      val partyId = PartyId.tryFromProtoPrimitive(party)
+      store.listSvRightsOwnersByParty(partyId).map { contracts =>
+        respond.OK(
+          definitions.ListSvRightsOwnersByPartyResponse(contracts.map(_.toHttp).toVector)
+        )
+      }
+    }
+  }
+
   override def lookupTransferPreapprovalByParty(
       respond: ScanResource.LookupTransferPreapprovalByPartyResponse.type
   )(

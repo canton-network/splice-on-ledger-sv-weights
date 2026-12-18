@@ -11,6 +11,7 @@ import com.digitalasset.canton.topology.{PartyId, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.github.blemale.scaffeine.Scaffeine
 import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.FeaturedAppRight
+import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.svrightsowner.SvRightsOwner
 import org.lfdecentralizedtrust.splice.codegen.java.splice.amuletrules.{
   AmuletRules,
   TransferPreapproval,
@@ -230,6 +231,11 @@ class CachingScanStore(
       cacheConfig.voteRequests,
       store.lookupVoteRequest,
     ).get(contractId)
+
+  override def listSvRightsOwnersByParty(partyId: PartyId)(implicit
+      tc: TraceContext
+  ): Future[Seq[ContractWithState[SvRightsOwner.ContractId, SvRightsOwner]]] =
+    store.listSvRightsOwnersByParty(partyId)
 
   override def lookupSvNodeState(svPartyId: PartyId)(implicit
       tc: TraceContext

@@ -3,6 +3,7 @@
 
 package org.lfdecentralizedtrust.splice.scan.store.db
 
+import com.daml.nameof.NameOf.qualifiedNameOfMember
 import com.digitalasset.canton.tracing.TraceContext
 
 import org.lfdecentralizedtrust.splice.store.db.DbMultiDomainAcsStore
@@ -21,6 +22,10 @@ import com.digitalasset.canton.resource.DbStorage
 import com.digitalasset.canton.resource.DbStorage.Implicits.BuilderChain.toSQLActionBuilderChain
 import com.digitalasset.canton.topology.{ParticipantId, PartyId, SynchronizerId}
 import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.FeaturedAppRight
+import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.svrightsowner.{
+  SvRightsOwner,
+  SvRightsOwnerInfo,
+}
 import org.lfdecentralizedtrust.splice.codegen.java.splice.amuletrules.{
   AmuletRules,
   TransferPreapproval,
@@ -100,6 +105,14 @@ class DbScanTxLogStoreConfig(loggerFactory: NamedLoggerFactory)
 }
 
 object DbScanStore {
+
+  private def fieldName(qualifiedName: String): String =
+    qualifiedName.substring(qualifiedName.lastIndexOf('.') + 1)
+
+  private val rightsOwnerInfoField = fieldName(qualifiedNameOfMember[SvRightsOwner](_.info))
+  private val rightsOwnerPartyField = fieldName(
+    qualifiedNameOfMember[SvRightsOwnerInfo](_.rightsOwnerParty)
+  )
 
   /** Looks up the store ids, and creates the store. */
   def create(
@@ -414,6 +427,32 @@ class DbScanStore private (
         )
     } yield contractWithStateFromRow(AnsEntry.COMPANION)(row)).value
   }
+
+  override def listSvRightsOwnersByParty(partyId: PartyId)(implicit
+      tc: TraceContext
+  ): Future[Seq[ContractWithState[SvRightsOwner.ContractId, SvRightsOwner]]] =
+    waitUntilAcsIngested {
+      import DbScanStore.*
+      storage
+        .query(
+          selectFromAcsTableWithState(
+            ScanTables.acsTableName,
+            acsStoreId,
+            domainMigrationId,
+            SvRightsOwner.COMPANION,
+            additionalWhere = sql"""
+              and jsonb_extract_path_text(
+                create_arguments,
+                $rightsOwnerInfoField,
+                $rightsOwnerPartyField
+              ) = ${partyId.toProtoPrimitive}
+            """,
+            orderLimit = sql"""order by event_number""",
+          ),
+          "listSvRightsOwnersByParty",
+        )
+        .map(_.map(contractWithStateFromRow(SvRightsOwner.COMPANION)(_)))
+    }
 
   override def lookupTransferPreapprovalByParty(
       partyId: PartyId
