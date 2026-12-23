@@ -56,6 +56,7 @@ import io.grpc.Status
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.instruction.{
   AddSvRightsOwnerInstruction,
   FeaturedAppConfigUpdateInstruction,
+  MigrateToOnLedgerSvRightsOwnersInstruction,
   UpdateSvRightsOwnerInfoInstruction,
 }
 import org.lfdecentralizedtrust.splice.config.IngestionConfig
@@ -856,6 +857,14 @@ trait SvDsoStore
     AddSvRightsOwnerInstruction,
   ] =
     multiDomainAcsStore.listExpiredFromPayloadExpiry(AddSvRightsOwnerInstruction.COMPANION)
+
+  def listExpiredMigrateToOnLedgerSvRightsOwnersInstructions: ListExpiredContracts[
+    MigrateToOnLedgerSvRightsOwnersInstruction.ContractId,
+    MigrateToOnLedgerSvRightsOwnersInstruction,
+  ] =
+    multiDomainAcsStore.listExpiredFromPayloadExpiry(
+      MigrateToOnLedgerSvRightsOwnersInstruction.COMPANION
+    )
 
   def listExpiredUpdateSvRightsOwnerInfoInstructions: ListExpiredContracts[
     UpdateSvRightsOwnerInfoInstruction.ContractId,
@@ -1757,6 +1766,17 @@ object SvDsoStore {
         )
       },
       mkFilter(AddSvRightsOwnerInstruction.COMPANION)(
+        co => co.payload.dso == dso,
+        versionGuard = { case (pkgVersionSupport, now) =>
+          (tc) => pkgVersionSupport.supportsOnLedgerSvRightsOwners(Seq(dsoParty), now)(tc)
+        },
+      ) { contract =>
+        DsoAcsStoreRowData(
+          contract,
+          contractExpiresAt = Some(Timestamp.assertFromInstant(contract.payload.expiresAt)),
+        )
+      },
+      mkFilter(MigrateToOnLedgerSvRightsOwnersInstruction.COMPANION)(
         co => co.payload.dso == dso,
         versionGuard = { case (pkgVersionSupport, now) =>
           (tc) => pkgVersionSupport.supportsOnLedgerSvRightsOwners(Seq(dsoParty), now)(tc)
