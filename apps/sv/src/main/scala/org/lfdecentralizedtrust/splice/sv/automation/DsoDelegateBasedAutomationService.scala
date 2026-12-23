@@ -106,7 +106,13 @@ class DsoDelegateBasedAutomationService(
       new ExecuteAddSvRightsOwnerInstructionTrigger(triggerContext, svTaskContext)
     )
     registerTrigger(
+      new ExecuteUpdateSvRightsOwnerInfoInstructionTrigger(triggerContext, svTaskContext)
+    )
+    registerTrigger(
       new ExpireAddSvRightsOwnerInstructionTrigger(triggerContext, svTaskContext)
+    )
+    registerTrigger(
+      new ExpireUpdateSvRightsOwnerInfoInstructionTrigger(triggerContext, svTaskContext)
     )
     registerTrigger(new ExpiredSvOnboardingConfirmedTrigger(triggerContext, svTaskContext))
     registerTrigger(new ExpireIssuingMiningRoundTrigger(triggerContext, svTaskContext))
@@ -299,7 +305,9 @@ object DsoDelegateBasedAutomationService extends AutomationServiceCompanion {
     aTrigger[ExpiredSvOnboardingRequestTrigger],
     aTrigger[CloseVoteRequestTrigger],
     aTrigger[ExecuteAddSvRightsOwnerInstructionTrigger],
+    aTrigger[ExecuteUpdateSvRightsOwnerInfoInstructionTrigger],
     aTrigger[ExpireAddSvRightsOwnerInstructionTrigger],
+    aTrigger[ExpireUpdateSvRightsOwnerInfoInstructionTrigger],
     aTrigger[ExpiredSvOnboardingConfirmedTrigger],
     aTrigger[ExpireIssuingMiningRoundTrigger],
     aTrigger[ExpireStaleConfirmationsTrigger],
