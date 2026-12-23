@@ -45,6 +45,7 @@ import org.lfdecentralizedtrust.splice.codegen.java.splice
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.*
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.actionrequiringconfirmation.ARC_DsoRules
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_AddSvRightsOwner
+import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_MigrateToOnLedgerSvRightsOwners
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_RemoveSvRightsOwner
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_UpdateSvRightsOwnerInfo
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_RegisterSynchronizer
@@ -915,6 +916,14 @@ object SvApp {
         reason => Future.successful(Left(reason)),
         _ =>
           dsoAction match {
+            case Some(_: SRARC_MigrateToOnLedgerSvRightsOwners) =>
+              dsoStoreWithIngestion.store.getDsoRules().map { rules =>
+                Either.cond(
+                  rules.payload.svRightsOwners.isEmpty,
+                  (),
+                  "On-ledger SV rights owners are already enabled.",
+                )
+              }
             case Some(_: SRARC_AddSvRightsOwner) =>
               requireOnLedgerSvRightsOwners(
                 dsoStoreWithIngestion.store,

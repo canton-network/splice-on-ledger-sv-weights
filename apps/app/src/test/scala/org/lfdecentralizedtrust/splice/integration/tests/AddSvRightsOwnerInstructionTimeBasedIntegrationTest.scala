@@ -40,7 +40,9 @@ import org.lfdecentralizedtrust.splice.integration.tests.SpliceTests.{
 }
 import org.lfdecentralizedtrust.splice.sv.automation.delegatebased.{
   ExecuteAddSvRightsOwnerInstructionTrigger,
+  ExecuteMigrateToOnLedgerSvRightsOwnersInstructionTrigger,
   ExpireAddSvRightsOwnerInstructionTrigger,
+  ExpireMigrateToOnLedgerSvRightsOwnersInstructionTrigger,
   ExecuteUpdateSvRightsOwnerInfoInstructionTrigger,
   ExpireUpdateSvRightsOwnerInfoInstructionTrigger,
 }
@@ -65,6 +67,8 @@ class AddSvRightsOwnerInstructionTimeBasedIntegrationTest()
         updateAutomationConfig(ConfigurableApp.Sv)(
           _.withPausedTrigger[ExecuteAddSvRightsOwnerInstructionTrigger]
             .withPausedTrigger[ExpireAddSvRightsOwnerInstructionTrigger]
+            .withPausedTrigger[ExecuteMigrateToOnLedgerSvRightsOwnersInstructionTrigger]
+            .withPausedTrigger[ExpireMigrateToOnLedgerSvRightsOwnersInstructionTrigger]
             .withPausedTrigger[ExecuteUpdateSvRightsOwnerInfoInstructionTrigger]
             .withPausedTrigger[ExpireUpdateSvRightsOwnerInfoInstructionTrigger]
         )(config)
@@ -271,46 +275,76 @@ class AddSvRightsOwnerInstructionTimeBasedIntegrationTest()
       env: SpliceTestConsoleEnvironment
   ): Unit = {
     val dsoInfo = sv1Backend.getDsoInfo()
-    val svParty = dsoInfo.svParty
-    val svInfo = dsoInfo.dsoRules.payload.svs.get(svParty.toProtoPrimitive)
-    val participant = sv1Backend.participantClientWithAdminToken
-    val (_, instruction) = actAndCheck(
-      "Approve migrating the original SV to on-ledger rights owners",
-      propose(
-        new SRARC_MigrateToOnLedgerSvRightsOwners(
-          new DsoRules_MigrateToOnLedgerSvRightsOwners(
-            JMap.of("initial-rights-owner", ownerInfo(svInfo.svRewardWeight))
-          )
-        )
-      ),
-    )(
-      "The migration instruction is created",
-      _ =>
-        participant.ledger_api_extensions.acs
-          .filterJava(MigrateToOnLedgerSvRightsOwnersInstruction.COMPANION)(dsoParty)
-          .loneElement,
+    val svInfo = dsoInfo.dsoRules.payload.svs.get(dsoInfo.svParty.toProtoPrimitive)
+    val ownerName = "initial-rights-owner"
+    val info = ownerInfo(svInfo.svRewardWeight)
+    val migration = new SRARC_MigrateToOnLedgerSvRightsOwners(
+      new DsoRules_MigrateToOnLedgerSvRightsOwners(JMap.of(ownerName, info))
     )
-    val rewardState = participant.ledger_api_extensions.acs
-      .filterJava(SvRewardState.COMPANION)(dsoParty)
-      .filter(_.data.svName == svInfo.name)
-      .loneElement
-    val rules = sv1Backend.getDsoInfo().dsoRules
-    actAndCheck(
-      "Execute the migration",
-      participant.ledger_api_extensions.commands.submitWithResult(
-        userId = sv1Backend.config.ledgerApiUser,
-        actAs = Seq(svParty),
-        readAs = Seq(dsoParty),
-        update =
-          rules.contractId.exerciseDsoRules_ExecuteMigrateToOnLedgerSvRightsOwnersInstruction(
-            instruction.id,
-            JMap.of(svInfo.name, rewardState.id),
-            svParty.toProtoPrimitive,
-          ),
-      ),
+    val store = sv1Backend.appState.dsoStore
+    val delegate = sv1Backend.dsoDelegateBasedAutomation
+    val execute = delegate.trigger[ExecuteMigrateToOnLedgerSvRightsOwnersInstructionTrigger]
+    val expire = delegate.trigger[ExpireMigrateToOnLedgerSvRightsOwnersInstructionTrigger]
+    val acs = sv1Backend.participantClient.ledger_api_extensions.acs
+
+    def instructions() =
+      store.multiDomainAcsStore
+        .listAssignedContracts(MigrateToOnLedgerSvRightsOwnersInstruction.COMPANION)
+        .futureValue
+
+    val (_, expiresAt) = actAndCheck(
+      "Approve migrating the original SV to on-ledger rights owners",
+      propose(migration),
     )(
-      "The SV API sees on-ledger rights owners enabled",
-      _ => sv1Backend.getDsoInfo().dsoRules.payload.svRightsOwners.isPresent shouldBe true,
+      "The migration instruction is ingested",
+      _ => instructions().loneElement.payload.expiresAt,
+    )
+
+    runExpectingNoTask(expire)
+    advanceTime(
+      Duration
+        .between(getLedgerTime.toInstant, expiresAt)
+        .plus(sv1Backend.config.automation.clockSkewAutomationDelay.asJava)
+        .plusSeconds(1)
+    )
+    runExpectingNoTask(execute)
+    actAndCheck("Run the migration expiry trigger", runUntilTaskSucceeds(expire))(
+      "The expired instruction is archived and the original reward state is retained",
+      _ => {
+        instructions() shouldBe empty
+        sv1Backend.getDsoInfo().dsoRules.payload.svRightsOwners.isEmpty shouldBe true
+        acs
+          .filterJava(SvRewardState.COMPANION)(dsoParty)
+          .loneElement
+          .data
+          .svName shouldBe svInfo.name
+      },
+    )
+
+    actAndCheck("Approve the migration again", propose(migration))(
+      "A new migration instruction is ingested",
+      _ => instructions().loneElement.payload.svRightsOwners shouldBe JMap.of(ownerName, info),
+    )
+    actAndCheck("Run the migration execution trigger", runUntilTaskSucceeds(execute))(
+      "The original SV reward state is replaced with an on-ledger rights owner reward state",
+      _ => {
+        instructions() shouldBe empty
+        val rules = sv1Backend.getDsoInfo().dsoRules.payload
+        rules.svRightsOwners.get().map.containsKey(ownerName) shouldBe true
+        rules.svs.get(dsoInfo.svParty.toProtoPrimitive).svRewardWeight shouldBe 0L
+        acs.filterJava(SvRightsOwner.COMPANION)(dsoParty).loneElement.data.info shouldBe info
+        acs.filterJava(SvRewardState.COMPANION)(dsoParty) shouldBe empty
+        val rewardState = acs.filterJava(SvRightsOwnerRewardState.COMPANION)(dsoParty).loneElement
+        rewardState.data.svRightsOwnerName shouldBe ownerName
+        rewardState.data.svNodeAssignmentId shouldBe "assignment"
+      },
+    )
+
+    assertThrowsAndLogsCommandFailures(
+      propose(migration),
+      _.errorMessage should (include("HTTP 400 Bad Request") and include(
+        "On-ledger SV rights owners are already enabled."
+      )),
     )
   }
 }
