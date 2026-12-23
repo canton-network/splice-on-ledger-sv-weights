@@ -9,6 +9,7 @@ import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.svrightsowner.
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.instruction.{
   AddSvRightsOwnerInstruction,
   MigrateToOnLedgerSvRightsOwnersInstruction,
+  UpdateSvRightsOwnerInfoInstruction,
 }
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.svstate.{
   SvRewardState,
@@ -18,11 +19,13 @@ import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.{
   DsoRules_ActionRequiringConfirmation,
   DsoRules_AddSvRightsOwner,
   DsoRules_MigrateToOnLedgerSvRightsOwners,
+  DsoRules_UpdateSvRightsOwnerInfo,
 }
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.actionrequiringconfirmation.ARC_DsoRules
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.{
   SRARC_AddSvRightsOwner,
   SRARC_MigrateToOnLedgerSvRightsOwners,
+  SRARC_UpdateSvRightsOwnerInfo,
 }
 import org.lfdecentralizedtrust.splice.config.ConfigTransforms.{
   ConfigurableApp,
@@ -36,6 +39,8 @@ import org.lfdecentralizedtrust.splice.integration.tests.SpliceTests.{
 import org.lfdecentralizedtrust.splice.sv.automation.delegatebased.{
   ExecuteAddSvRightsOwnerInstructionTrigger,
   ExpireAddSvRightsOwnerInstructionTrigger,
+  ExecuteUpdateSvRightsOwnerInfoInstructionTrigger,
+  ExpireUpdateSvRightsOwnerInfoInstructionTrigger,
 }
 import org.lfdecentralizedtrust.splice.util.{TimeTestUtil, TriggerTestUtil, WalletTestUtil}
 
@@ -58,10 +63,12 @@ class AddSvRightsOwnerInstructionTimeBasedIntegrationTest()
         updateAutomationConfig(ConfigurableApp.Sv)(
           _.withPausedTrigger[ExecuteAddSvRightsOwnerInstructionTrigger]
             .withPausedTrigger[ExpireAddSvRightsOwnerInstructionTrigger]
+            .withPausedTrigger[ExecuteUpdateSvRightsOwnerInfoInstructionTrigger]
+            .withPausedTrigger[ExpireUpdateSvRightsOwnerInfoInstructionTrigger]
         )(config)
       )
 
-  "An approved add-SV-rights-owner proposal is executed before expiry and archived after expiry" in {
+  "Approved SV rights owner additions and updates are executed before expiry or archived after expiry" in {
     implicit env =>
       startAllSync(sv1ScanBackend, sv1Backend)
       migrateToOnLedgerSvRightsOwners()
@@ -69,6 +76,8 @@ class AddSvRightsOwnerInstructionTimeBasedIntegrationTest()
       val delegate = sv1Backend.dsoDelegateBasedAutomation
       val execute = delegate.trigger[ExecuteAddSvRightsOwnerInstructionTrigger]
       val expire = delegate.trigger[ExpireAddSvRightsOwnerInstructionTrigger]
+      val executeUpdate = delegate.trigger[ExecuteUpdateSvRightsOwnerInfoInstructionTrigger]
+      val expireUpdate = delegate.trigger[ExpireUpdateSvRightsOwnerInfoInstructionTrigger]
       val acs = sv1Backend.participantClient.ledger_api_extensions.acs
       val ownerName = "new-rights-owner"
       val expiredOwnerName = "expired-rights-owner"
@@ -78,6 +87,17 @@ class AddSvRightsOwnerInstructionTimeBasedIntegrationTest()
         store.multiDomainAcsStore
           .listAssignedContracts(AddSvRightsOwnerInstruction.COMPANION)
           .futureValue
+
+      def updateInstructions() =
+        store.multiDomainAcsStore
+          .listAssignedContracts(UpdateSvRightsOwnerInfoInstruction.COMPANION)
+          .futureValue
+
+      def owner() =
+        acs
+          .filterJava(SvRightsOwner.COMPANION)(dsoParty)
+          .filter(_.data.name == ownerName)
+          .loneElement
 
       actAndCheck(
         "Propose adding an SV rights owner through the SV vote-request endpoint",
@@ -90,11 +110,7 @@ class AddSvRightsOwnerInstructionTimeBasedIntegrationTest()
       actAndCheck("Run the execution trigger", runUntilTaskSucceeds(execute))(
         "The owner and its reward state are created and the instruction is consumed",
         _ => {
-          val owner = acs
-            .filterJava(SvRightsOwner.COMPANION)(dsoParty)
-            .filter(_.data.name == ownerName)
-            .loneElement
-          owner.data.info shouldBe info
+          owner().data.info shouldBe info
           val rewardState = acs
             .filterJava(SvRightsOwnerRewardState.COMPANION)(dsoParty)
             .filter(_.data.svRightsOwnerName == ownerName)
@@ -112,6 +128,32 @@ class AddSvRightsOwnerInstructionTimeBasedIntegrationTest()
         },
       )
 
+      val updatedInfo = ownerInfo(20L)
+      actAndCheck(
+        "Propose updating the rights owner's weight through the SV vote-request endpoint",
+        propose(
+          new SRARC_UpdateSvRightsOwnerInfo(
+            new DsoRules_UpdateSvRightsOwnerInfo(ownerName, info, updatedInfo)
+          )
+        ),
+      )(
+        "The approved update instruction is ingested",
+        _ => {
+          val instruction = updateInstructions().loneElement.payload
+          instruction.name shouldBe ownerName
+          instruction.baseInfo shouldBe info
+          instruction.newInfo shouldBe updatedInfo
+        },
+      )
+
+      actAndCheck("Run the update execution trigger", runUntilTaskSucceeds(executeUpdate))(
+        "The owner's weight is updated and the instruction is consumed",
+        _ => {
+          owner().data.info shouldBe updatedInfo
+          updateInstructions() shouldBe empty
+        },
+      )
+
       val (_, expiresAt) = actAndCheck(
         "Propose adding another SV rights owner",
         propose(new SRARC_AddSvRightsOwner(new DsoRules_AddSvRightsOwner(expiredOwnerName, info))),
@@ -123,14 +165,29 @@ class AddSvRightsOwnerInstructionTimeBasedIntegrationTest()
           instruction.payload.expiresAt
         },
       )
+      val (_, updateExpiresAt) = actAndCheck(
+        "Propose another update to the rights owner's weight",
+        propose(
+          new SRARC_UpdateSvRightsOwnerInfo(
+            new DsoRules_UpdateSvRightsOwnerInfo(ownerName, updatedInfo, ownerInfo(30L))
+          )
+        ),
+      )(
+        "The second update instruction is ingested",
+        _ => updateInstructions().loneElement.payload.expiresAt,
+      )
+
       runExpectingNoTask(expire)
+      runExpectingNoTask(expireUpdate)
+      val lastExpiry = if (expiresAt.isAfter(updateExpiresAt)) expiresAt else updateExpiresAt
       advanceTime(
         Duration
-          .between(getLedgerTime.toInstant, expiresAt)
+          .between(getLedgerTime.toInstant, lastExpiry)
           .plus(sv1Backend.config.automation.clockSkewAutomationDelay.asJava)
           .plusSeconds(1)
       )
       runExpectingNoTask(execute)
+      runExpectingNoTask(executeUpdate)
 
       actAndCheck("Run the expiry trigger", runUntilTaskSucceeds(expire))(
         "The expired instruction is archived and the owner is absent",
@@ -139,6 +196,14 @@ class AddSvRightsOwnerInstructionTimeBasedIntegrationTest()
           acs
             .filterJava(SvRightsOwner.COMPANION)(dsoParty)
             .map(_.data.name) should not contain (expiredOwnerName)
+        },
+      )
+
+      actAndCheck("Run the update expiry trigger", runUntilTaskSucceeds(expireUpdate))(
+        "The expired update is archived and the owner's weight is preserved",
+        _ => {
+          updateInstructions() shouldBe empty
+          owner().data.info shouldBe updatedInfo
         },
       )
   }

@@ -45,6 +45,7 @@ import org.lfdecentralizedtrust.splice.codegen.java.splice
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.*
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.actionrequiringconfirmation.ARC_DsoRules
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_AddSvRightsOwner
+import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_UpdateSvRightsOwnerInfo
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_RegisterSynchronizer
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_CreateUnclaimedRewardsBurnInstruction
 import org.lfdecentralizedtrust.splice.config.SharedSpliceAppParameters
@@ -914,7 +915,15 @@ object SvApp {
         _ =>
           dsoAction match {
             case Some(_: SRARC_AddSvRightsOwner) =>
-              validateAddSvRightsOwner(dsoStoreWithIngestion.store)
+              requireOnLedgerSvRightsOwners(
+                dsoStoreWithIngestion.store,
+                "Adding an SV rights owner",
+              )
+            case Some(_: SRARC_UpdateSvRightsOwnerInfo) =>
+              requireOnLedgerSvRightsOwners(
+                dsoStoreWithIngestion.store,
+                "Updating an SV rights owner",
+              )
             case _ =>
               FeaturedAppRightValidator.validateFeaturedAppRightAction(
                 decodedAction,
@@ -977,7 +986,10 @@ object SvApp {
   }
 
   // TODO(canton-network/splice#7117): Update or remove this check as the rollout phases require.
-  private def validateAddSvRightsOwner(store: SvDsoStore)(implicit
+  private def requireOnLedgerSvRightsOwners(
+      store: SvDsoStore,
+      operation: String,
+  )(implicit
       ec: ExecutionContext,
       traceContext: TraceContext,
   ): Future[Either[String, Unit]] =
@@ -985,7 +997,7 @@ object SvApp {
       Either.cond(
         rules.payload.svRightsOwners.isPresent,
         (),
-        "Adding an SV rights owner requires on-ledger SV rights owners to be enabled.",
+        s"$operation requires on-ledger SV rights owners to be enabled.",
       )
     }
 

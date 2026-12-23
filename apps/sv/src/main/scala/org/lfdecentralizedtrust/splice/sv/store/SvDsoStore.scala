@@ -56,6 +56,7 @@ import io.grpc.Status
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.instruction.{
   AddSvRightsOwnerInstruction,
   FeaturedAppConfigUpdateInstruction,
+  UpdateSvRightsOwnerInfoInstruction,
 }
 import org.lfdecentralizedtrust.splice.config.IngestionConfig
 import org.lfdecentralizedtrust.splice.store.db.AcsJdbcTypes.StoreMemberId
@@ -855,6 +856,12 @@ trait SvDsoStore
     AddSvRightsOwnerInstruction,
   ] =
     multiDomainAcsStore.listExpiredFromPayloadExpiry(AddSvRightsOwnerInstruction.COMPANION)
+
+  def listExpiredUpdateSvRightsOwnerInfoInstructions: ListExpiredContracts[
+    UpdateSvRightsOwnerInfoInstruction.ContractId,
+    UpdateSvRightsOwnerInfoInstruction,
+  ] =
+    multiDomainAcsStore.listExpiredFromPayloadExpiry(UpdateSvRightsOwnerInfoInstruction.COMPANION)
 
   def listExpiredUnclaimedActivityRecord: ListExpiredContracts[
     splice.amulet.UnclaimedActivityRecord.ContractId,
@@ -1750,6 +1757,17 @@ object SvDsoStore {
         )
       },
       mkFilter(AddSvRightsOwnerInstruction.COMPANION)(
+        co => co.payload.dso == dso,
+        versionGuard = { case (pkgVersionSupport, now) =>
+          (tc) => pkgVersionSupport.supportsOnLedgerSvRightsOwners(Seq(dsoParty), now)(tc)
+        },
+      ) { contract =>
+        DsoAcsStoreRowData(
+          contract,
+          contractExpiresAt = Some(Timestamp.assertFromInstant(contract.payload.expiresAt)),
+        )
+      },
+      mkFilter(UpdateSvRightsOwnerInfoInstruction.COMPANION)(
         co => co.payload.dso == dso,
         versionGuard = { case (pkgVersionSupport, now) =>
           (tc) => pkgVersionSupport.supportsOnLedgerSvRightsOwners(Seq(dsoParty), now)(tc)
