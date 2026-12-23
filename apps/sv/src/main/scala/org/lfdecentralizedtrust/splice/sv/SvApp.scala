@@ -44,6 +44,7 @@ import org.lfdecentralizedtrust.splice.codegen.java.da.time.types.RelTime
 import org.lfdecentralizedtrust.splice.codegen.java.splice
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.*
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.actionrequiringconfirmation.ARC_DsoRules
+import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_AddSvRightsOwner
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_RegisterSynchronizer
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_CreateUnclaimedRewardsBurnInstruction
 import org.lfdecentralizedtrust.splice.config.SharedSpliceAppParameters
@@ -903,15 +904,24 @@ object SvApp {
       "Splice.DsoRules",
       "ActionRequiringConfirmation",
     )(action)
+    val dsoAction = decodedAction match {
+      case arc: ARC_DsoRules => Some(arc.dsoAction)
+      case _ => None
+    }
     val validated: Future[Either[String, Unit]] =
-      validateVoteRequestAction(decodedAction) match {
-        case Left(reason) => Future.successful(Left(reason))
-        case Right(()) =>
-          FeaturedAppRightValidator.validateFeaturedAppRightAction(
-            decodedAction,
-            dsoStoreWithIngestion.store,
-          )
-      }
+      validateVoteRequestAction(decodedAction).fold(
+        reason => Future.successful(Left(reason)),
+        _ =>
+          dsoAction match {
+            case Some(_: SRARC_AddSvRightsOwner) =>
+              validateAddSvRightsOwner(dsoStoreWithIngestion.store)
+            case _ =>
+              FeaturedAppRightValidator.validateFeaturedAppRightAction(
+                decodedAction,
+                dsoStoreWithIngestion.store,
+              )
+          },
+      )
     validated
       .flatMap {
         case Left(err) => Future.successful(Left(err))
@@ -965,6 +975,19 @@ object SvApp {
             }
       }
   }
+
+  // TODO(canton-network/splice#7117): Update or remove this check as the rollout phases require.
+  private def validateAddSvRightsOwner(store: SvDsoStore)(implicit
+      ec: ExecutionContext,
+      traceContext: TraceContext,
+  ): Future[Either[String, Unit]] =
+    store.getDsoRules().map { rules =>
+      Either.cond(
+        rules.payload.svRightsOwners.isPresent,
+        (),
+        "Adding an SV rights owner requires on-ledger SV rights owners to be enabled.",
+      )
+    }
 
   def validateVoteRequestAction(action: ActionRequiringConfirmation): Either[String, Unit] =
     action match {

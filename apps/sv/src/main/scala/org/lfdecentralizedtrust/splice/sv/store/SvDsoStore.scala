@@ -53,7 +53,10 @@ import com.digitalasset.canton.topology.{Member, ParticipantId, PartyId, Synchro
 import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.ShowUtil.*
 import io.grpc.Status
-import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.instruction.FeaturedAppConfigUpdateInstruction
+import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.instruction.{
+  AddSvRightsOwnerInstruction,
+  FeaturedAppConfigUpdateInstruction,
+}
 import org.lfdecentralizedtrust.splice.config.IngestionConfig
 import org.lfdecentralizedtrust.splice.store.db.AcsJdbcTypes.StoreMemberId
 
@@ -846,6 +849,12 @@ trait SvDsoStore
     multiDomainAcsStore.listExpiredFromPayloadExpiry(
       splice.dso.instruction.UnclaimedRewardsBurnInstruction.COMPANION
     )
+
+  def listExpiredAddSvRightsOwnerInstructions: ListExpiredContracts[
+    AddSvRightsOwnerInstruction.ContractId,
+    AddSvRightsOwnerInstruction,
+  ] =
+    multiDomainAcsStore.listExpiredFromPayloadExpiry(AddSvRightsOwnerInstruction.COMPANION)
 
   def listExpiredUnclaimedActivityRecord: ListExpiredContracts[
     splice.amulet.UnclaimedActivityRecord.ContractId,
@@ -1733,6 +1742,17 @@ object SvDsoStore {
         co => co.payload.dso == dso,
         versionGuard = { case (pkgVersionSupport, now) =>
           (tc) => pkgVersionSupport.supportsUnclaimedRewardsBurn(Seq(dsoParty), now)(tc)
+        },
+      ) { contract =>
+        DsoAcsStoreRowData(
+          contract,
+          contractExpiresAt = Some(Timestamp.assertFromInstant(contract.payload.expiresAt)),
+        )
+      },
+      mkFilter(AddSvRightsOwnerInstruction.COMPANION)(
+        co => co.payload.dso == dso,
+        versionGuard = { case (pkgVersionSupport, now) =>
+          (tc) => pkgVersionSupport.supportsOnLedgerSvRightsOwners(Seq(dsoParty), now)(tc)
         },
       ) { contract =>
         DsoAcsStoreRowData(
