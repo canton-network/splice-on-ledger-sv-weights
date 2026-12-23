@@ -45,6 +45,7 @@ import org.lfdecentralizedtrust.splice.codegen.java.splice
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.*
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.actionrequiringconfirmation.ARC_DsoRules
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_AddSvRightsOwner
+import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_RemoveSvRightsOwner
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_UpdateSvRightsOwnerInfo
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_RegisterSynchronizer
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.SRARC_CreateUnclaimedRewardsBurnInstruction
@@ -918,6 +919,11 @@ object SvApp {
               requireOnLedgerSvRightsOwners(
                 dsoStoreWithIngestion.store,
                 "Adding an SV rights owner",
+              )
+            case Some(_: SRARC_RemoveSvRightsOwner) =>
+              requireOnLedgerSvRightsOwners(
+                dsoStoreWithIngestion.store,
+                "Removing an SV rights owner",
               )
             case Some(_: SRARC_UpdateSvRightsOwnerInfo) =>
               requireOnLedgerSvRightsOwners(

@@ -19,12 +19,14 @@ import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.{
   DsoRules_ActionRequiringConfirmation,
   DsoRules_AddSvRightsOwner,
   DsoRules_MigrateToOnLedgerSvRightsOwners,
+  DsoRules_RemoveSvRightsOwner,
   DsoRules_UpdateSvRightsOwnerInfo,
 }
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.actionrequiringconfirmation.ARC_DsoRules
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.dsorules_actionrequiringconfirmation.{
   SRARC_AddSvRightsOwner,
   SRARC_MigrateToOnLedgerSvRightsOwners,
+  SRARC_RemoveSvRightsOwner,
   SRARC_UpdateSvRightsOwnerInfo,
 }
 import org.lfdecentralizedtrust.splice.config.ConfigTransforms.{
@@ -68,9 +70,18 @@ class AddSvRightsOwnerInstructionTimeBasedIntegrationTest()
         )(config)
       )
 
-  "Approved SV rights owner additions and updates are executed before expiry or archived after expiry" in {
+  "SV rights owners can be added, updated, and removed through the SV vote-request endpoint" in {
     implicit env =>
       startAllSync(sv1ScanBackend, sv1Backend)
+      val ownerName = "new-rights-owner"
+      val removeOwner = new SRARC_RemoveSvRightsOwner(new DsoRules_RemoveSvRightsOwner(ownerName))
+      assertThrowsAndLogsCommandFailures(
+        propose(removeOwner),
+        _.errorMessage should (include("HTTP 400 Bad Request") and include(
+          "Removing an SV rights owner requires on-ledger SV rights owners to be enabled."
+        )),
+      )
+
       migrateToOnLedgerSvRightsOwners()
       val store = sv1Backend.appState.dsoStore
       val delegate = sv1Backend.dsoDelegateBasedAutomation
@@ -79,7 +90,6 @@ class AddSvRightsOwnerInstructionTimeBasedIntegrationTest()
       val executeUpdate = delegate.trigger[ExecuteUpdateSvRightsOwnerInfoInstructionTrigger]
       val expireUpdate = delegate.trigger[ExpireUpdateSvRightsOwnerInfoInstructionTrigger]
       val acs = sv1Backend.participantClient.ledger_api_extensions.acs
-      val ownerName = "new-rights-owner"
       val expiredOwnerName = "expired-rights-owner"
       val info = ownerInfo(12L)
 
@@ -204,6 +214,29 @@ class AddSvRightsOwnerInstructionTimeBasedIntegrationTest()
         _ => {
           updateInstructions() shouldBe empty
           owner().data.info shouldBe updatedInfo
+        },
+      )
+
+      actAndCheck(
+        "Propose removing the rights owner through the SV vote-request endpoint",
+        propose(removeOwner),
+      )(
+        "The approved removal archives the owner and its reward state",
+        _ => {
+          store
+            .getDsoRules()
+            .futureValue
+            .payload
+            .svRightsOwners
+            .get()
+            .map
+            .containsKey(ownerName) shouldBe false
+          acs
+            .filterJava(SvRightsOwner.COMPANION)(dsoParty)
+            .map(_.data.name) should contain only ("initial-rights-owner")
+          acs
+            .filterJava(SvRightsOwnerRewardState.COMPANION)(dsoParty)
+            .filter(_.data.svRightsOwnerName == ownerName) shouldBe empty
         },
       )
   }
