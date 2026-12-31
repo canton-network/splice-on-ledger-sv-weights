@@ -26,7 +26,16 @@ import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.dedicatedsynch
   DedicatedSynchronizer,
   DedicatedSynchronizerConfig,
 }
+import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.svrightsowner.{
+  SvNodeAssignment,
+  SvRightsOwner,
+  SvRightsOwnerInfo,
+}
 import org.lfdecentralizedtrust.splice.codegen.java.splice.decentralizedsynchronizer.MemberTraffic
+import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.svstate.{
+  RewardState,
+  SvRightsOwnerRewardState,
+}
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.decentralizedsynchronizer.{
   DsoDecentralizedSynchronizerConfig,
   SynchronizerNodeConfigLimits,
@@ -2859,6 +2868,45 @@ abstract class SvDsoStoreTest extends StoreTestBase with HasExecutionContext {
       }
     }
 
+    "listSvRightsOwnersAssignedTo" should {
+      "list the SV rights owners assigned to the SV node" in {
+        val owner1 = svRightsOwner("owner1", svNodeNames = Seq("sv1"))
+        val owner2 = svRightsOwner("owner2", svNodeNames = Seq("sv2", "sv1"))
+        val ownerAtOtherSvNode = svRightsOwner("owner3", svNodeNames = Seq("sv2"))
+        val ownerOfOtherDso =
+          svRightsOwner("owner4", svNodeNames = Seq("sv1"), dso = providerParty(1))
+        for {
+          store <- mkStore()
+          _ <- MonadUtil.sequentialTraverse(
+            Seq(owner1, owner2, ownerAtOtherSvNode, ownerOfOtherDso)
+          )(
+            dummyDomain.create(_)(store.multiDomainAcsStore)
+          )
+          owners <- store.listSvRightsOwnersAssignedTo("sv1")
+        } yield owners.map(_.contractId).toSet shouldBe Set(owner1.contractId, owner2.contractId)
+      }
+    }
+
+    "listSvRightsOwnerRewardStates" should {
+      "list the reward states of all SV rights owners" in {
+        val rewardState1 = svRightsOwnerRewardState("owner1")
+        val rewardState2 = svRightsOwnerRewardState("owner2")
+        val rewardStateOfOtherDso = svRightsOwnerRewardState("owner1", dso = providerParty(1))
+        for {
+          store <- mkStore()
+          _ <- MonadUtil.sequentialTraverse(
+            Seq(rewardState1, rewardState2, rewardStateOfOtherDso)
+          )(
+            dummyDomain.create(_)(store.multiDomainAcsStore)
+          )
+          rewardStates <- store.listSvRightsOwnerRewardStates()
+        } yield rewardStates.map(_.contractId).toSet shouldBe Set(
+          rewardState1.contractId,
+          rewardState2.contractId,
+        )
+      }
+    }
+
     "listExpiredTransferPreapprovals" should {
 
       def mkTransferPreapprovals(n: Range) =
@@ -3237,6 +3285,50 @@ abstract class SvDsoStoreTest extends StoreTestBase with HasExecutionContext {
       template,
     )
   }
+
+  private def svRightsOwner(
+      name: String,
+      svNodeNames: Seq[String],
+      dso: PartyId = dsoParty,
+  ): Contract[SvRightsOwner.ContractId, SvRightsOwner] =
+    contract(
+      identifier = SvRightsOwner.TEMPLATE_ID_WITH_PACKAGE_ID,
+      contractId = new SvRightsOwner.ContractId(nextCid()),
+      payload = new SvRightsOwner(
+        dso.toProtoPrimitive,
+        name,
+        new SvRightsOwnerInfo(
+          userParty(1).toProtoPrimitive,
+          svNodeNames
+            .map(svNodeName =>
+              s"assignment-$svNodeName" -> new SvNodeAssignment(
+                svNodeName,
+                1L,
+                Collections.emptyList(),
+                Collections.emptyList(),
+                userParty(1).toProtoPrimitive,
+              )
+            )
+            .toMap
+            .asJava,
+        ),
+      ),
+    )
+
+  private def svRightsOwnerRewardState(
+      svRightsOwnerName: String,
+      dso: PartyId = dsoParty,
+  ): Contract[SvRightsOwnerRewardState.ContractId, SvRightsOwnerRewardState] =
+    contract(
+      identifier = SvRightsOwnerRewardState.TEMPLATE_ID_WITH_PACKAGE_ID,
+      contractId = new SvRightsOwnerRewardState.ContractId(nextCid()),
+      payload = new SvRightsOwnerRewardState(
+        dso.toProtoPrimitive,
+        svRightsOwnerName,
+        "assignment1",
+        new RewardState(0L, 0L, new Round(0L), 0L),
+      ),
+    )
 
   protected def mkStore(): Future[SvDsoStore]
 
