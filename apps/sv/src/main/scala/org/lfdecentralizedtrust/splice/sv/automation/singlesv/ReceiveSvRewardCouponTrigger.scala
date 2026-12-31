@@ -57,9 +57,18 @@ class ReceiveSvRewardCouponTrigger(
 
   override protected def retrieveAvailableTasksForRound()(implicit
       tc: TraceContext
+  ): Future[Seq[ReceiveSvRewardCouponTrigger.Task]] =
+    store.getDsoRules().flatMap { dsoRules =>
+      if (dsoRules.payload.svRightsOwners.isPresent) Future.successful(Seq.empty)
+      else retrieveTasksForSvRewardWeight(dsoRules)
+    }
+
+  private def retrieveTasksForSvRewardWeight(
+      dsoRules: AssignedContract[DsoRules.ContractId, DsoRules]
+  )(implicit
+      tc: TraceContext
   ): Future[Seq[ReceiveSvRewardCouponTrigger.Task]] = {
     for {
-      dsoRules <- store.getDsoRules()
       amuletRules <- store.getAmuletRules()
       packages = AmuletConfigSchedule(amuletRules)
         .getConfigAsOf(context.clock.now)

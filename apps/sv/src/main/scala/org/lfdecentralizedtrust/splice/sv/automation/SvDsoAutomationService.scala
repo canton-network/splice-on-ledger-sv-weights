@@ -504,6 +504,13 @@ class SvDsoAutomationService(
         config.extraBeneficiaries,
       )
     )
+    registerTrigger(
+      new ReceiveSvRewardCouponV2Trigger(
+        triggerContext,
+        dsoStore,
+        connection(SpliceLedgerConnectionPriority.High),
+      )
+    )
     if (config.automation.enableClosedRoundArchival)
       registerTrigger(
         new ArchiveClosedMiningRoundsTrigger(
@@ -739,6 +746,7 @@ object SvDsoAutomationService extends AutomationServiceCompanion {
       aTrigger[SummarizingMiningRoundTrigger],
       aTrigger[SvOnboardingRequestTrigger],
       aTrigger[ReceiveSvRewardCouponTrigger],
+      aTrigger[ReceiveSvRewardCouponV2Trigger],
       aTrigger[ArchiveClosedMiningRoundsTrigger],
       aTrigger[CalculateRewardsTrigger],
       aTrigger[CalculateRewardsDryRunTrigger],
