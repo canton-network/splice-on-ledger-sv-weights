@@ -19,7 +19,11 @@ import org.lfdecentralizedtrust.splice.codegen.java.splice.amuletrules.{
 import org.lfdecentralizedtrust.splice.codegen.java.splice.types.Round
 import org.lfdecentralizedtrust.splice.codegen.java.splice.validatorlicense as vl
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.amuletprice as cp
-import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.svstate.SvRewardState
+import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.svrightsowner.SvRightsOwner
+import org.lfdecentralizedtrust.splice.codegen.java.splice.dso.svstate.{
+  SvRewardState,
+  SvRightsOwnerRewardState,
+}
 import org.lfdecentralizedtrust.splice.codegen.java.splice.dsorules.actionrequiringconfirmation.{
   ARC_AmuletRules,
   ARC_DsoRules,
@@ -59,6 +63,7 @@ import org.lfdecentralizedtrust.splice.store.db.AcsJdbcTypes.StoreMemberId
 
 import scala.concurrent.duration.FiniteDuration
 import scala.concurrent.{ExecutionContext, Future}
+import scala.jdk.CollectionConverters.*
 import scala.jdk.OptionConverters.*
 
 /* Store used by the SV app for filtering contracts visible to the DSO party. */
@@ -120,6 +125,22 @@ trait SvDsoStore
   def listSvRewardStates(svName: String, limit: Limit)(implicit
       tc: TraceContext
   ): Future[Seq[Contract[SvRewardState.ContractId, SvRewardState]]]
+
+  def listSvRightsOwnersAssignedTo(svNodeName: String)(implicit
+      tc: TraceContext
+  ): Future[Seq[AssignedContract[SvRightsOwner.ContractId, SvRightsOwner]]] =
+    multiDomainAcsStore
+      .listAssignedContracts(SvRightsOwner.COMPANION)
+      .map(
+        _.filter(
+          _.payload.info.svNodeAssignments.values.asScala.exists(_.svNodeName == svNodeName)
+        )
+      )
+
+  def listSvRightsOwnerRewardStates()(implicit
+      tc: TraceContext
+  ): Future[Seq[AssignedContract[SvRightsOwnerRewardState.ContractId, SvRightsOwnerRewardState]]] =
+    multiDomainAcsStore.listAssignedContracts(SvRightsOwnerRewardState.COMPANION)
 
   def lookupAmuletRulesWithOffset()(implicit tc: TraceContext): Future[
     QueryResult[Option[
@@ -1443,6 +1464,18 @@ object SvDsoStore {
           contractExpiresAt = Some(Timestamp.assertFromInstant(contract.payload.expiresAt)),
         )
       },
+      mkFilter(SvRightsOwner.COMPANION)(
+        co => co.payload.dso == dso,
+        versionGuard = { case (pkgVersionSupport, now) =>
+          (tc) => pkgVersionSupport.supportsOnLedgerSvRightsOwners(Seq(dsoParty), now)(tc)
+        },
+      )(DsoAcsStoreRowData(_)),
+      mkFilter(SvRightsOwnerRewardState.COMPANION)(
+        co => co.payload.dso == dso,
+        versionGuard = { case (pkgVersionSupport, now) =>
+          (tc) => pkgVersionSupport.supportsOnLedgerSvRightsOwners(Seq(dsoParty), now)(tc)
+        },
+      )(DsoAcsStoreRowData(_)),
       mkFilter(splice.dsorules.DsoRules.COMPANION)(co => co.payload.dso == dso)(
         DsoAcsStoreRowData(_)
       ),
