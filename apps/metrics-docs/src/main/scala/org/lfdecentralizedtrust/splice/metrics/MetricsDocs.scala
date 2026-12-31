@@ -18,7 +18,10 @@ import org.lfdecentralizedtrust.splice.scan.metrics.{
   RewardComputationMetrics,
   ScanMediatorVerdictIngestionMetrics,
 }
-import org.lfdecentralizedtrust.splice.sv.automation.singlesv.SequencerPruningMetrics
+import org.lfdecentralizedtrust.splice.sv.automation.singlesv.{
+  ReceiveSvRewardCouponV2Trigger,
+  SequencerPruningMetrics,
+}
 import org.lfdecentralizedtrust.splice.sv.automation.{
   AmuletPriceMetricsTrigger,
   ReportSvStatusMetricsExportTrigger,
@@ -129,6 +132,7 @@ object MetricsDocs {
     new AmuletPriceMetricsTrigger.AmuletPriceMetrics(generator)
     new RewardMetricsTrigger.RewardMetrics(generator)
     new VoteRequestMetricsTrigger.VoteRequestMetrics(generator)
+    new ReceiveSvRewardCouponV2Trigger.SvRightsOwnersMetrics(generator)
     new ProcessRewardsTriggerBase.ProcessRewardsMetrics(generator, true)
     new CalculateRewardsTriggerBase.CalculateRewardsMetrics(generator, true)
     new SummarizingMiningRoundTrigger.SummarizingMiningRoundMetrics(generator)
